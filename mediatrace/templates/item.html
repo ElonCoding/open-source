@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}{{ record.name }} - MediaTrace{% endblock %}
+{% block main %}
+<p class="crumb">Case: {{ record.case_name }}</p>
+<h1>{{ record.name }}</h1>
+<p class="verdict {{ level }}">{{ sentence }}</p>
+<div class="columns"><section>
+<h2>Findings</h2>
+{% for level in ('contradiction','warning','notice','info') %}{% for f in record.findings if f.level == level %}
+<article class="finding {{ level }}"><span class="tag">{{ {'contradiction':'Conflict','warning':'Look closer','notice':'Note','info':'For context'}[level] }}</span>
+<h3>{{ f.title }}</h3><p>{{ f.detail }}</p>{% if f.caveat %}<p class="but">But: {{ f.caveat }}</p>{% endif %}</article>{% endfor %}{% endfor %}
+{% for r in record.results if r.status == 'error' %}<article class="finding warning"><span class="tag">Not run</span><h3>{{ r.analyzer }}</h3><p>{{ r.message }}</p></article>{% endfor %}
+{% for r in record.results if r.status in ('ok', 'skipped') and r.message %}<p class="but">{{ r.message }}</p>{% endfor %}
+</section><aside>
+<h2>Picture</h2>
+{% if record.kind == 'image' %}<a href="{{ url_for('original', media_id=record.id) }}"><img src="{{ url_for('original', media_id=record.id) }}" alt="Submitted picture"></a>{% else %}<p>Video. Keyframes are below.</p>{% endif %}
+{% if matches %}<h2>Matches in your vault</h2><ul>{% for m in matches %}<li><a href="{{ url_for('item', media_id=m.id) }}">{{ m.name }}</a><br>{{ m.how }}</li>{% endfor %}</ul>{% endif %}
+<h2>Search the web</h2>
+{% if links %}<p>Opening one sends the media address to that site.</p><ul>{% for name, url in links %}<li><a href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ name }}</a></li>{% endfor %}</ul>
+{% else %}<p>No public address was given, so upload the file by hand. That shares it with the site.</p><ul>{% for name, url in uploads %}<li><a href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ name }}</a></li>{% endfor %}</ul>{% endif %}
+{% if file_map or claim_map %}<h2>Maps</h2><ul>{% if file_map %}<li><a href="{{ file_map }}" target="_blank" rel="noopener noreferrer">Place stored in the file</a></li>{% endif %}{% if claim_map %}<li><a href="{{ claim_map }}" target="_blank" rel="noopener noreferrer">Claimed place</a></li>{% endif %}</ul>{% endif %}
+<h2>Save a report</h2>
+<form class="row" method="post" action="{{ url_for('download', media_id=record.id, fmt='html') }}"><button>HTML</button></form>
+<form class="row" method="post" action="{{ url_for('download', media_id=record.id, fmt='json') }}"><button class="quiet">JSON</button></form>
+</aside></div>
+{% if pictures %}<h2>Working pictures</h2>
+<p class="lead">ELA and noise views are for your eye only. They are often wrong on social media copies, so they never raise a finding.</p>
+<div class="pictures">{% for name in pictures %}<figure><a href="{{ url_for('picture', media_id=record.id, name=name) }}"><img loading="lazy" src="{{ url_for('picture', media_id=record.id, name=name) }}" alt=""></a><figcaption>{{ {'ela.png':'Error levels (ELA)','noise.png':'Noise map','marked.png':'Marked areas','thumbnail.png':'Hidden thumbnail'}.get(name, name) }}</figcaption></figure>{% endfor %}</div>{% endif %}
+<details><summary>File facts</summary><div class="scroll"><table><tr><th>SHA-256</th><td><code>{{ record.sha256 }}</code></td></tr><tr><th>MD5</th><td><code>{{ record.md5 }}</code></td></tr><tr><th>Size</th><td>{{ '{:,}'.format(record.size) }} bytes</td></tr>
+{% for r in record.results %}{% for key, value in r.facts.items() if value and key != 'matches' %}<tr><th>{{ key|replace('_',' ') }}</th><td>{{ value }}</td></tr>{% endfor %}{% endfor %}</table></div></details>
+<details><summary>Chain of custody</summary><div class="scroll"><table>{% for row in trail %}<tr><td class="num">{{ row.at }}</td><td>{{ row.action }}</td><td><code>{{ row.hash }}</code></td></tr>{% endfor %}</table></div></details>
+{% endblock %}

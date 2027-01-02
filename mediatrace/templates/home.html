@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block main %}
+<h1>Does the picture fit the story?</h1>
+<p class="lead">Add a file and what its source claims. MediaTrace looks for facts that cannot both be true. The file stays on this computer.</p>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<form class="intake" method="post" action="{{ url_for('check') }}" enctype="multipart/form-data" data-busy="Checking…">
+  <fieldset><legend>The file</legend>
+    <label class="drop" for="file"><span id="picked">Drop a picture or video here, or choose one</span><small>JPEG, PNG, WebP, TIFF, GIF, BMP, MP4, MOV, MKV, WebM, AVI. Pictures up to 100 MB, video up to 500 MB.</small>
+    <input id="file" type="file" name="file" accept="image/*,video/*,.mkv" required></label>
+    <label>Case name<input name="case" list="cases" maxlength="100" value="{{ form.case }}" placeholder="Unsorted"></label>
+    <datalist id="cases">{% for name in cases %}<option value="{{ name }}">{% endfor %}</datalist>
+  </fieldset>
+  <fieldset><legend>The claim</legend>
+    <div class="grid">
+      <label>Date<input type="date" name="date" value="{{ form.date }}"></label>
+      <label>Local time<input type="time" name="time" value="{{ form.time }}"></label>
+      <label>Hours from UTC<input name="utc_offset" inputmode="decimal" value="{{ form.utc_offset }}" placeholder="5.5"></label>
+      <label>Latitude<input name="lat" inputmode="decimal" value="{{ form.lat }}" placeholder="28.6139"></label>
+      <label>Longitude<input name="lon" inputmode="decimal" value="{{ form.lon }}" placeholder="77.2090"></label>
+      <label>Light you see<select name="light">{% for v, t in (('unknown','Not sure'),('day','Daylight'),('night','Night')) %}<option value="{{ v }}" {{ 'selected' if form.light == v }}>{{ t }}</option>{% endfor %}</select></label>
+    </div>
+    <label>Public address of the media<input type="url" name="source_url" value="{{ form.source_url }}" placeholder="https://"></label>
+    <label>Note<textarea name="note" rows="2" maxlength="2000">{{ form.note }}</textarea></label>
+  </fieldset>
+  <button>Check this media</button>
+</form>
+<h2>Checked media</h2>
+{% if rows %}<div class="scroll"><table><thead><tr><th>File</th><th>Case</th><th>Result</th><th>Added (UTC)</th></tr></thead><tbody>
+{% for record, level, sentence in rows %}<tr><td><a href="{{ url_for('item', media_id=record.id) }}">{{ record.name }}</a></td><td>{{ record.case_name }}</td><td><span class="mark {{ level }}">{{ sentence }}</span></td><td class="num">{{ record.added_at[:16]|replace('T',' ') }}</td></tr>{% endfor %}
+</tbody></table></div>{% else %}<p>Nothing yet. To get safe sample files, run <code>python -m mediatrace demo</code>.</p>{% endif %}
+{% endblock %}
