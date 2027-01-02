@@ -138,3 +138,99 @@ def test_repeating_pattern_is_not_called_a_clone():
 def test_jpeg_quality_estimate(quality):
     image = Image.open(io.BytesIO(demo.jpeg_bytes(demo.scene(1), quality)))
     assert forensics.standard_quality(image.quantization[0]) == (quality, True)
+
+
+# --- metadata and provenance ----------------------------------------------
+def test_ai_label_contradicts_event_claim(vault, samples):
+    record = check(vault, samples["5"], date="2024-01-01")
+    assert "File is labelled as AI-made" in titles(record, "warning")
+    assert "Claimed as a real event, labelled as AI-made" in titles(record, "contradiction")
+
+
+def test_hidden_thumbnail_mismatch(vault, samples):
+    assert "Hidden thumbnail shows a different picture" in titles(check(vault, samples["6"]), "warning")
+
+
+def test_matching_thumbnail_is_quiet(vault, tmp_path):
+    rgb = demo.scene(1)
+    thumb = demo.jpeg_bytes(cv2.resize(rgb, (160, 107), interpolation=cv2.INTER_AREA))
+    path = tmp_path / "ok.jpg"
+    path.write_bytes(demo.jpeg_bytes(rgb, exif=demo.thumbnail_exif(thumb)))
+    record = check(vault, path)
+    assert titles(record, "warning") == []
+    assert (vault.artifact_dir / record.id / "thumbnail.png").exists()
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG"])
+def test_appended_archive_is_reported(vault, tmp_path, fmt):
+    path = tmp_path / "x"
+    Image.fromarray(demo.scene(1)).save(path, fmt)
+    path.write_bytes(path.read_bytes() + b"PK\x03\x04" + b"x" * 500)
+    record = check(vault, path)
+    assert "Extra data after the image ends" in titles(record, "warning")
+
+
+def test_iptc_ai_source_in_xmp(vault, tmp_path):
+    xmp = b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><d>http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia</d></x:xmpmeta>'
+    path = tmp_path / "ai.jpg"
+    Image.fromarray(demo.scene(1)).save(path, "JPEG", xmp=xmp)
+    assert "File is labelled as AI-made" in titles(check(vault, path))
+
+
+# --- video -----------------------------------------------------------------
+def test_video_frame_matches_earlier_photo(vault, samples):
+    check(vault, samples["1"], date="2019-08-14")
+    record = check(vault, samples["7"], date="2026-12-30")
+    assert next(r["facts"]["keyframes"] for r in record.results if r["analyzer"] == "video") == 3
+    assert "Camera time is older than the claim" in titles(record, "contradiction")
+    assert "Looks like media filed with a different story" in titles(record, "warning")
+
+
+def test_same_video_again_is_the_same_media(vault, samples, tmp_path):
+    check(vault, samples["7"], date="2021-05-01")
+    copy = tmp_path / "again.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(samples["7"]), "-crf", "32", str(copy)], check=True, timeout=60)
+    assert "Same media already filed with a different story" in titles(check(vault, copy, date="2026-12-30"), "contradiction")
+
+
+# --- fingerprints ----------------------------------------------------------
+def prints(rgb):
+    return fingerprint.compute(rgb)
+
+
+def test_fingerprint_survives_common_changes():
+    rgb = demo.scene(1)
+    base = prints(rgb)
+    small = np.asarray(Image.open(io.BytesIO(demo.jpeg_bytes(cv2.resize(rgb, (500, 333)), 50))))
+    assert fingerprint.compare(prints(small), base).kind == "copy"
+    assert fingerprint.compare(prints(rgb[:, ::-1].copy()), base).text.startswith("mirrored copy")
+    assert fingerprint.compare(prints(rgb[150:650, 250:950].copy()), base)
+
+
+def test_different_pictures_do_not_match():
+    made = [prints(demo.scene(seed)) for seed in range(20, 32)]
+    assert not [1 for i, a in enumerate(made) for b in made[i + 1:] if fingerprint.compare(a, b)]
+
+
+def test_plain_picture_has_no_fingerprint():
+    assert prints(np.full((200, 200, 3), 90, np.uint8)) is None
+
+
+# --- sun -------------------------------------------------------------------
+def test_sun_known_positions():
+    # Solar noon on the equator at the March 2024 equinox: overhead.
+    assert sun.day_range(datetime(2024, 3, 20, tzinfo=timezone.utc), 0, 0)[1] == pytest.approx(90, abs=0.5)
+    # London, June solstice: highest sun is 90 - 51.5 + 23.44.
+    assert sun.day_range(datetime(2024, 6, 20, tzinfo=timezone.utc), 51.5, 0)[1] == pytest.approx(61.94, abs=0.1)
+    # Morning sun is in the east, afternoon sun in the west.
+    assert 80 < sun.position(datetime(2024, 3, 20, 8, tzinfo=timezone.utc), 30, 0)[1] < 120
+    assert 240 < sun.position(datetime(2024, 3, 20, 16, tzinfo=timezone.utc), 30, 0)[1] < 280
+
+
+def test_shadow_gives_morning_and_afternoon_windows():
+    day = datetime(2024, 3, 20, tzinfo=timezone.utc)
+    windows = sun.times_for_elevation(day, 0, 0, sun.shadow_elevation(1, 1))
+    assert len(windows) == 2
+    # Solar noon is 12:07 UTC that day; 45 degrees is three hours either side.
+    for (start, end), hour in zip(windows, (9, 15)):
+        assert start <= day.replace(hour=hour, minute=7) <= end
