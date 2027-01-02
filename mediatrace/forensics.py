@@ -97,3 +97,35 @@ def _largest_region(mask: np.ndarray) -> dict[str, Any] | None:
     if area < GHOST_MIN_BLOCKS or area / (width * height) < GHOST_MIN_FILL or not GHOST_AREA[0] <= share <= GHOST_AREA[1]:
         return None
     return {"box": [x * BLOCK, y * BLOCK, width * BLOCK, height * BLOCK], "blocks": area, "share": round(share, 3)}
+
+
+def find_clones(rgb: np.ndarray) -> dict[str, Any] | None:
+    """Copy-move: match the image against itself and look for one consistent shift."""
+    scale = min(1.0, CLONE_SIDE / max(rgb.shape[:2]))
+    grey = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    if scale < 1:
+        grey = cv2.resize(grey, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    points, descriptors = cv2.SIFT_create(nfeatures=3000).detectAndCompute(grey, None)
+    if descriptors is None or len(points) < CLONE_MIN_INLIERS * 2:
+        return None
+    minimum = CLONE_MIN_SHIFT * max(grey.shape)
+    pairs = set()
+    for matches in cv2.BFMatcher(cv2.NORM_L2).knnMatch(descriptors, descriptors, k=6):
+        others = [m for m in matches if m.trainIdx != m.queryIdx and
+                  np.hypot(*np.subtract(points[m.queryIdx].pt, points[m.trainIdx].pt)) > minimum]
+        # A ratio test against the next-best match rejects repeating patterns such as windows.
+        if len(others) >= 2 and others[0].distance < CLONE_RATIO * others[1].distance:
+            a, b = points[others[0].queryIdx].pt, points[others[0].trainIdx].pt
+            pairs.add((min(a, b), max(a, b)))
+    if len(pairs) < CLONE_MIN_INLIERS:
+        return None
+    ordered = sorted(pairs)
+    source, target = (np.float32([pair[side] for pair in ordered]) for side in (0, 1))
+    matrix, inliers = cv2.estimateAffinePartial2D(source, target, method=cv2.RANSAC, ransacReprojThreshold=3)
+    if matrix is None or int(inliers.sum()) < CLONE_MIN_INLIERS:
+        return None
+    zoom = float(np.hypot(matrix[0, 0], matrix[1, 0]))
+    if not 0.5 < zoom < 2:
+        return None
+    keep = inliers.ravel().astype(bool)
+    return {"points": int(keep.sum()), "source": (source[keep] / scale).tolist(), "target": (target[keep] / scale).tolist()}
