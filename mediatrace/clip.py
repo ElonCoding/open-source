@@ -81,3 +81,50 @@ def install(home: Path) -> bool:
     finally:
         partial.unlink(missing_ok=True)
     return True
+
+
+@lru_cache(maxsize=1)
+def _load(path: Path):
+    try:
+        import onnxruntime
+    except ImportError as exc:
+        raise MediaTraceError("CLIP needs onnxruntime. Run: pip install -r requirements.txt") from exc
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != MODEL_SHA256:
+        raise MediaTraceError(f"The CLIP model file was changed. Delete {path} and run: python -m mediatrace clip")
+    onnxruntime.disable_telemetry_events()
+    options = onnxruntime.SessionOptions()
+    options.intra_op_num_threads = 4
+    return onnxruntime.InferenceSession(data, options, providers=["CPUExecutionProvider"])
+
+
+def _centre_square(rgb: np.ndarray) -> np.ndarray:
+    height, width = rgb.shape[:2]
+    side = min(height, width)
+    top, left = (height - side) // 2, (width - side) // 2
+    return rgb[top:top + side, left:left + side]
+
+
+def _views(rgb: np.ndarray, count: int) -> list[np.ndarray]:
+    height, width = rgb.shape[:2]
+    tall, wide = max(1, height * 6 // 10), max(1, width * 6 // 10)
+    corners = [_centre_square(rgb[y:y + tall, x:x + wide]) for y in (0, height - tall) for x in (0, width - wide)]
+    return [rgb, _centre_square(rgb), *corners][:count]
+
+
+def embed(rgb: np.ndarray, home: Path, count: int = IMAGE_VIEWS) -> np.ndarray:
+    """Return unit vectors, one per view."""
+    with _lock:
+        session = _load(model_path(home))
+    name = session.get_inputs()[0].name
+    vectors = []
+    for view in _views(rgb, count):
+        small = np.asarray(Image.fromarray(view).resize((INPUT, INPUT), Image.Resampling.BICUBIC), np.float32) / 255
+        # One at a time: 8-bit models scale by the whole batch, so batching would change results.
+        vectors.append(session.run(None, {name: ((small - MEAN) / SPREAD).transpose(2, 0, 1)[None]})[0][0])
+    stacked = np.stack(vectors)
+    return stacked / np.linalg.norm(stacked, axis=1, keepdims=True)
+
+
+def similarity(a: np.ndarray, b: np.ndarray) -> float:
+    return float((a @ b.T).max())
