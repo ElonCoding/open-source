@@ -129,3 +129,77 @@ def find_clones(rgb: np.ndarray) -> dict[str, Any] | None:
         return None
     keep = inliers.ravel().astype(bool)
     return {"points": int(keep.sum()), "source": (source[keep] / scale).tolist(), "target": (target[keep] / scale).tolist()}
+
+
+def _save_preview(rgb: np.ndarray, path) -> None:
+    picture = Image.fromarray(rgb)
+    picture.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE))
+    picture.save(path)
+
+
+def ela_picture(rgb: np.ndarray) -> np.ndarray:
+    difference = np.abs(rgb.astype(np.int16) - recompress(rgb, 90)).astype(np.float32)
+    return np.clip(difference * 255 / max(float(np.percentile(difference, 99.5)), 8), 0, 255).astype(np.uint8)
+
+
+def noise_picture(rgb: np.ndarray) -> np.ndarray:
+    grey = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    residual = np.abs(grey.astype(np.float32) - cv2.medianBlur(grey, 3))
+    smooth = cv2.blur(residual, (BLOCK, BLOCK))
+    scaled = np.clip(smooth * 255 / max(float(np.percentile(smooth, 99)), 1), 0, 255).astype(np.uint8)
+    return cv2.cvtColor(cv2.applyColorMap(scaled, cv2.COLORMAP_VIRIDIS), cv2.COLOR_BGR2RGB)
+
+
+def analyze(evidence: Evidence) -> Result:
+    with Image.open(evidence.path) as image:
+        tables = getattr(image, "quantization", None) if image.format == "JPEG" else None
+        animated = getattr(image, "n_frames", 1) > 1 and image.format != "TIFF"
+        rgb = np.asarray(image.convert("RGB"))
+    full = rgb
+    rgb = centre_crop(rgb)
+    facts: dict[str, Any] = {}
+    findings = []
+    if rgb.shape != full.shape:
+        facts["analysed_area"] = f"centre {rgb.shape[1]} x {rgb.shape[0]}"
+    if animated:
+        facts["frames"] = "first frame only"
+
+    quality = 100
+    if tables and 0 in tables:
+        quality, exact = standard_quality(tables[0])
+        facts["jpeg_quality"] = f"about {quality}" + ("" if exact else " (custom table: camera maker or Adobe)")
+    low_quality = bool(tables) and quality < 60
+    if low_quality:
+        findings.append(Finding("info", "Heavily compressed: pixel tests are weak here", f"JPEG quality about {quality}.",
+                                "Strong compression erases editing traces. Find an earlier, better copy."))
+
+    marked = full.copy()
+    thickness = max(2, max(full.shape) // 400)
+    ghost = ghost_scan(rgb, quality)
+    if ghost:
+        facts["ghost"] = ghost
+        offset_y, offset_x = ((a - b) // 2 // BLOCK * BLOCK for a, b in zip(full.shape[:2], rgb.shape[:2]))
+        x, y, w, h = ghost["box"]
+        cv2.rectangle(marked, (x + offset_x, y + offset_y), (x + offset_x + w, y + offset_y + h), (255, 64, 32), thickness)
+        findings.append(Finding("warning", "One area has a different save history",
+                                f"About {ghost['share']:.0%} of the picture looks saved before at quality near {ghost['quality']}. The rest does not.",
+                                "Pasted content does this. Stickers, logos and smooth texture sometimes do too. Look at the marked box."))
+    clones = find_clones(full)
+    if clones:
+        facts["clone_points"] = clones["points"]
+        for a, b in zip(clones["source"], clones["target"]):
+            cv2.line(marked, tuple(map(round, a)), tuple(map(round, b)), (255, 210, 0), thickness)
+        findings.append(Finding("warning", "Same detail appears twice", f"{clones['points']} points match a second place in the picture.",
+                                "Copy-paste does this. So do repeated signs, tiles and mirrors. Look at the yellow lines."))
+    if not ghost_possible(rgb, quality):
+        findings.append(Finding("info", "JPEG ghost test was not run", "The picture is too small or too compressed for it."))
+    if not ghost and not clones:
+        findings.append(Finding("info", "No pixel edit signals found", "The pixel tests that ran found nothing.",
+                                "These tests miss most edits, above all in smooth areas. This does not show the picture is real."))
+
+    artifacts = {"ela.png": ela_picture(rgb), "noise.png": noise_picture(rgb)}
+    if ghost or clones:
+        artifacts["marked.png"] = marked
+    for name, picture in artifacts.items():
+        _save_preview(picture, evidence.out_dir / name)
+    return Result("forensics", findings=tuple(findings), facts=facts, artifacts=tuple(artifacts))
