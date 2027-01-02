@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 from PIL import ExifTags, Image, ImageOps
 
+from mediatrace import cameras
 from mediatrace.containers import trailing_data
 from mediatrace.models import Evidence, Finding, Result
 
@@ -149,6 +150,28 @@ def _trailing_finding(data: bytes) -> Finding | None:
                    "Some phones and apps add harmless data here. Do not open extracted content on your main machine.")
 
 
+def _edit_findings(tags: dict[str, Any], size: tuple[int, int], taken: datetime | None, xmp: str) -> list[Finding]:
+    """Signs that the metadata itself was touched. Camera dates are easy to forge, so look for slips."""
+    found = []
+    model = clean(tags.get("Model", ""))
+    if taken and cameras.too_early(model, taken.date()):
+        found.append(Finding("warning", "Photo is dated before its camera was sold",
+                             f"Dated {taken:%Y-%m-%d}, but the {model} went on sale on {cameras.first_sold(model)}.",
+                             "A wrong camera clock can cause this. So can an edited date."))
+    if "Image::ExifTool" in xmp:
+        found.append(Finding("warning", "Metadata was written by an editing tool", "The file carries the mark of ExifTool.",
+                             "Photographers and archives use it too. Do not rely on the dates or GPS in this file."))
+    try:
+        recorded = {int(tags["ExifImageWidth"]), int(tags["ExifImageHeight"])}
+    except (KeyError, TypeError, ValueError):
+        recorded = set()
+    if recorded and 0 not in recorded and recorded != set(size):
+        found.append(Finding("notice", "Picture size changed after capture",
+                             f"The camera recorded {' x '.join(map(str, sorted(recorded, reverse=True)))}, the file is {size[0]} x {size[1]}.",
+                             "Cropping or resizing does this. The camera data may no longer describe this picture."))
+    return found
+
+
 def _time_findings(times: dict[str, datetime | None]) -> list[Finding]:
     found = []
     taken, changed = times["taken"], times["modified"]
@@ -191,7 +214,7 @@ def analyze(evidence: Evidence) -> Result:
     if position:
         facts["gps"] = list(position)
 
-    findings = _time_findings(times)
+    findings = [*_time_findings(times), *_edit_findings(tags, size, times["taken"], read_xmp(data))]
     if not tags:
         findings.append(Finding("info", "No camera metadata", "The file holds no EXIF data.",
                                 "Normal for social media and chat apps, which strip it. Not a sign of editing."))

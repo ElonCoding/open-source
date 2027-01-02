@@ -5,7 +5,7 @@ import math
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from PIL import Image
 
@@ -86,19 +86,46 @@ def check_url(url: str) -> str:
     except ValueError:
         valid = False
     if not valid or len(url) > 2000:
-        raise MediaTraceError("Source URL must be a normal http(s) address.")
+        raise MediaTraceError("Source URL must be a normal http(s) address.", "source_url")
     return url
 
 
-def _coordinate(text: str, limit: float, label: str) -> float | None:
+NUMBER = r"([+-]?\d{1,3}(?:\.\d+)?)"
+PLACE_PATTERNS = tuple(re.compile(pattern) for pattern in (
+    rf"[?&]mlat={NUMBER}&mlon={NUMBER}",             # OpenStreetMap marker
+    rf"!3d{NUMBER}!4d{NUMBER}",                      # Google Maps pin
+    rf"[?&](?:q|ll|query|destination)=(?:loc:)?{NUMBER},\s*{NUMBER}",
+    rf"@{NUMBER},{NUMBER}",                          # Google Maps view centre
+    rf"#map=[\d.]+/{NUMBER}/{NUMBER}",               # OpenStreetMap view centre
+    rf"^{NUMBER}\s*[,;\s]\s*{NUMBER}$",
+))
+COMPASS = re.compile(r"^(\d{1,2}(?:\.\d+)?)\s*°?\s*([NS])[,;\s]+(\d{1,3}(?:\.\d+)?)\s*°?\s*([EW])$", re.I)
+
+
+def parse_place(text: str) -> tuple[str, str]:
+    """Turn pasted coordinates or a full map link into (latitude, longitude) text. Never goes online."""
+    text = unquote(text.strip())[:2000]
+    if not text:
+        return "", ""
+    if match := COMPASS.match(text):
+        north, east = match[2].upper() == "N", match[4].upper() == "E"
+        return ("" if north else "-") + match[1], ("" if east else "-") + match[3]
+    for pattern in PLACE_PATTERNS:
+        if match := pattern.search(text):
+            return match[1], match[2]
+    raise MediaTraceError("Place must be coordinates such as 28.6139, 77.2090, or a full map link. "
+                          "Short links cannot be read offline.", "place")
+
+
+def _coordinate(text: str, limit: float, label: str, field: str = "place") -> float | None:
     if not text.strip():
         return None
     try:
         value = float(text)
     except ValueError as exc:
-        raise MediaTraceError(f"{label} must be a number.") from exc
+        raise MediaTraceError(f"{label} must be a number.", field) from exc
     if not math.isfinite(value) or abs(value) > limit:
-        raise MediaTraceError(f"{label} must be between -{limit:g} and {limit:g}.")
+        raise MediaTraceError(f"{label} must be between -{limit:g} and {limit:g}.", field)
     return value
 
 
@@ -109,24 +136,24 @@ def parse_claim(
     """Build a Claim from raw form or command-line text."""
     latitude, longitude = _coordinate(lat, 90, "Latitude"), _coordinate(lon, 180, "Longitude")
     if (latitude is None) != (longitude is None):
-        raise MediaTraceError("Give both latitude and longitude, or neither.")
+        raise MediaTraceError("Give both latitude and longitude, or neither.", "place")
     when, zone_known = None, True
     if time.strip() and not re.fullmatch(r"\d\d:\d\d(:\d\d)?", time.strip()):
-        raise MediaTraceError("Time must be HH:MM. Put the UTC offset in its own field.")
+        raise MediaTraceError("Time must be HH:MM. Put the UTC offset in its own field.", "time")
     if time.strip() and not date.strip():
-        raise MediaTraceError("A claimed time needs a claimed date.")
+        raise MediaTraceError("A claimed time needs a claimed date.", "date")
     if date.strip():
-        offset = _coordinate(utc_offset, 14, "UTC offset")
+        offset = _coordinate(utc_offset, 14, "UTC offset", "utc_offset")
         zone_known = offset is not None
         if offset is None:
             offset = round(longitude / 15) if longitude is not None else 0  # solar guess; checks widen their margins
         try:
             when = datetime.fromisoformat(f"{date.strip()}T{time.strip() or '12:00'}")
         except ValueError as exc:
-            raise MediaTraceError("Date must be YYYY-MM-DD and time HH:MM.") from exc
+            raise MediaTraceError("Date must be YYYY-MM-DD and time HH:MM.", "date") from exc
         if not 1826 <= when.year <= 9000:
-            raise MediaTraceError("Claimed year is out of range.")
+            raise MediaTraceError("Claimed year is out of range.", "date")
         when = when.replace(tzinfo=timezone(timedelta(hours=offset)))
     if light not in {"day", "night", "unknown"}:
-        raise MediaTraceError("Light must be day, night or unknown.")
+        raise MediaTraceError("Light must be day, night or unknown.", "light")
     return Claim(when, bool(time.strip()), zone_known, latitude, longitude, light, check_url(source_url), note.strip()[:2000])

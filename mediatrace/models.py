@@ -13,6 +13,10 @@ LEVELS = ("info", "notice", "warning", "contradiction")
 class MediaTraceError(Exception):
     """An expected failure whose message is safe to show to the user."""
 
+    def __init__(self, message: str, field: str = "") -> None:
+        super().__init__(message)
+        self.field = field  # form field to point at, if one is to blame
+
 
 @dataclass(frozen=True)
 class Finding:

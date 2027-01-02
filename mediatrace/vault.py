@@ -9,7 +9,7 @@ import shutil
 import sqlite3
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -33,7 +33,7 @@ VECTOR_BYTES = 512 * 2    # 512 half-precision numbers
 EMBEDDING_LIMIT = 20_000  # newest pictures that CLIP searches
 SHA256 = re.compile(r"[0-9a-f]{64}")
 MEDIA_ID = re.compile(r"[0-9a-f]{32}")
-ARTIFACT = re.compile(r"(ela|noise|marked|thumbnail)\.png|frame_\d{3}\.jpg")
+ARTIFACT = re.compile(r"(ela|noise|marked|thumbnail)\.png|frame_\d{3}\.jpg|web_[0-9a-f]{8}\.jpg")
 VIDEO_COPY_SHARE = 0.6  # of the longer video's keyframes
 POINT_MATCH_LIMIT = 2000  # newest fingerprints that get the slower crop search
 SCHEMA = """
@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS fingerprints (
 CREATE TABLE IF NOT EXISTS embeddings (
   media_id TEXT NOT NULL REFERENCES media(id), picture TEXT NOT NULL, vectors BLOB NOT NULL,
   PRIMARY KEY (media_id, picture));
+CREATE TABLE IF NOT EXISTS web_checks (
+  id TEXT PRIMARY KEY, media_id TEXT NOT NULL REFERENCES media(id), at TEXT NOT NULL, result TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit (
   seq INTEGER PRIMARY KEY, at TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL,
   previous TEXT NOT NULL, hash TEXT NOT NULL);
@@ -76,6 +78,11 @@ class Record:
         if self.kind == "image":
             return [ORIGINAL]
         return [name for result in self.results for name in result["artifacts"] if name.startswith("frame_")]
+
+    @property
+    def web(self) -> list[dict[str, Any]]:
+        """Web pages checked for this item, oldest check first."""
+        return [result["facts"]["web"] for result in self.results if "web" in result["facts"]]
 
     def count(self, level: str) -> int:
         return sum(finding["level"] == level for finding in self.findings)
@@ -159,12 +166,23 @@ class Vault:
     def get(self, media_id: str) -> Record | None:
         with self._connect() as db:
             row = db.execute("SELECT * FROM media WHERE id = ?", (media_id,)).fetchone()
-        return _record(row) if row else None
+            web = db.execute("SELECT * FROM web_checks WHERE media_id = ? ORDER BY rowid", (media_id,)).fetchall()
+        return _record(row, web) if row else None
 
     def recent(self, limit: int = 200) -> list[Record]:
         with self._connect() as db:
             rows = db.execute("SELECT * FROM media ORDER BY added_at DESC, rowid DESC LIMIT ?", (limit,)).fetchall()
-        return [_record(row) for row in rows]
+            web = db.execute("SELECT * FROM web_checks ORDER BY rowid").fetchall()
+        return [_record(row, [check for check in web if check["media_id"] == row["id"]]) for row in rows]
+
+    def add_web_check(self, media_id: str, result: Result) -> None:
+        """File a web check beside the record. The first analysis itself is never rewritten."""
+        row = (uuid.uuid4().hex, media_id, now_iso(), json.dumps(result.to_dict()))
+        artifacts = {name: hash_file(self.artifact_dir / media_id / name)[0] for name in result.artifacts}
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO web_checks VALUES (?,?,?,?)", row)
+            _append_log(db, "web", {"media": media_id, "check": row[0], "check_sha256": record_hash(row), "artifacts": artifacts})
 
     # --- matching -------------------------------------------------------
     def exact_matches(self, prints: list[Fingerprint], sha256: str) -> dict[str, Match]:
@@ -236,6 +254,7 @@ class Vault:
             db.execute("BEGIN")  # one snapshot, so a running analysis cannot look like tampering
             entries = [dict(row) for row in db.execute("SELECT * FROM audit ORDER BY seq")]
             stored = db.execute("SELECT * FROM media").fetchall()
+            web = db.execute("SELECT * FROM web_checks").fetchall()
         problems = _chain_problems(entries)
         if expect_hash and expect_hash.strip().lower() not in {row["hash"] for row in entries}:
             problems.append("The hash you saved is not in this log. Entries were removed or the log was rebuilt.")
@@ -250,8 +269,23 @@ class Vault:
                 analysed[detail["media"]] = detail
         for row in stored:
             problems += self._record_problems(row, analysed.get(row["id"]))
+        problems += self._web_problems(web, entries)
         missing = analysed.keys() - {row["id"] for row in stored}
         return problems + [f"Analysed item missing from the database: {key}" for key in sorted(missing)]
+
+    def _web_problems(self, stored: list[sqlite3.Row], entries: list[dict[str, Any]]) -> list[str]:
+        logged = {detail["check"]: detail for row in entries if row["action"] == "web" and (detail := json.loads(row["detail"]))}
+        problems = [f"Web check missing from the database: {key}" for key in sorted(logged.keys() - {row["id"] for row in stored})]
+        for row in stored:
+            detail = logged.get(row["id"])
+            if detail is None or record_hash(tuple(row)) != detail["check_sha256"]:
+                problems.append(f"Web check changed or not in the log: {row['id']}")
+                continue
+            for name, digest in detail["artifacts"].items():
+                file = self.artifact_path(row["media_id"], name)
+                if file is None or hash_file(file)[0] != digest:
+                    problems.append(f"Saved web picture changed or missing: {name}")
+        return problems
 
     def _record_problems(self, row: sqlite3.Row, logged: dict[str, Any] | None) -> list[str]:
         name, problems = row["name"], []
@@ -319,8 +353,9 @@ def _overall(found: list[Match], new_frames: int, old_frames: int) -> Match:
     return Match("similar", f"shares {copies} of {frames} keyframes")
 
 
-def _record(row: sqlite3.Row) -> Record:
-    return Record(**{**dict(row), "claim": json.loads(row["claim"]), "results": json.loads(row["results"])})
+def _record(row: sqlite3.Row, web: Iterable[sqlite3.Row] = ()) -> Record:
+    results = [*json.loads(row["results"]), *(json.loads(check["result"]) for check in web)]
+    return Record(**{**dict(row), "claim": json.loads(row["claim"]), "results": results})
 
 
 def _sighting(record: Record, match: Match) -> Sighting:

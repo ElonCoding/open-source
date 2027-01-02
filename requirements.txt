@@ -4,3 +4,7 @@ numpy>=2.3
 opencv-python-headless>=4.12
 c2pa-python>=0.39
 onnxruntime>=1.32,<2
+cryptography>=45
+rfc3161-client>=1.0.5,<2
+certifi
+imageio-ffmpeg>=0.6
