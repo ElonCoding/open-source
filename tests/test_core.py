@@ -234,3 +234,65 @@ def test_shadow_gives_morning_and_afternoon_windows():
     # Solar noon is 12:07 UTC that day; 45 degrees is three hours either side.
     for (start, end), hour in zip(windows, (9, 15)):
         assert start <= day.replace(hour=hour, minute=7) <= end
+
+
+# --- vault -----------------------------------------------------------------
+def test_verify_detects_each_kind_of_tampering(vault, samples):
+    record = check(vault, samples["2"])
+    assert vault.verify() == []
+    stored = vault.evidence_dir / f"{record.sha256}.{record.fmt}"
+    good = stored.read_bytes()
+    stored.write_bytes(good + b"x")
+    assert any("Evidence file changed" in p for p in vault.verify())
+    stored.write_bytes(good)
+    with sqlite3.connect(vault.home / "vault.db") as db:
+        db.execute("UPDATE media SET results = '[]'")
+    assert any("record changed" in p for p in vault.verify())
+    with sqlite3.connect(vault.home / "vault.db") as db:
+        db.execute("DELETE FROM audit WHERE seq = 1")
+    assert any("Log entry" in p for p in vault.verify())
+
+
+def test_report_is_logged_and_escaped(vault, samples, tmp_path):
+    record = run(vault, samples["2"], "<script>alert(1)</script>.jpg", intake.parse_claim(note="<img src=x>"))
+    page = build(vault, record, "html")
+    assert b"<script>" not in page and b"<img src=x>" not in page
+    saved = tmp_path / "r.html"
+    saved.write_bytes(page)
+    assert is_logged(vault, saved)
+    saved.write_bytes(page + b" ")
+    assert not is_logged(vault, saved)
+    assert json.loads(build(vault, record, "json"))["media"]["sha256"] == record.sha256
+
+
+# --- intake ----------------------------------------------------------------
+@pytest.mark.parametrize("content", [b"", b"hello", b"#EXTM3U\nhttp://x/", b"<svg xmlns='http://www.w3.org/2000/svg'/>", b"\xff\xd8\xff\xe0broken"])
+def test_bad_files_are_refused(vault, tmp_path, content):
+    path = tmp_path / "bad.jpg"
+    path.write_bytes(content)
+    with pytest.raises(MediaTraceError):
+        run(vault, path, "bad.jpg", Claim())
+
+
+def test_truncated_image_reports_failed_checks(vault, tmp_path, samples):
+    path = tmp_path / "cut.jpg"
+    path.write_bytes(samples["2"].read_bytes()[:20000])
+    record = run(vault, path, "cut.jpg", Claim())
+    assert "could not run" in bottom_line(record)[1]
+
+
+@pytest.mark.parametrize("fields", [{"date": "31/12/2024"}, {"time": "10:00"}, {"lat": "10"}, {"lat": "91", "lon": "0"}, {"lat": "nan", "lon": "0"},
+                                    {"source_url": "javascript:alert(1)"}, {"source_url": "file:///c:/x"}, {"date": "2024-01-01", "utc_offset": "99"}])
+def test_bad_claims_are_refused(fields):
+    with pytest.raises(MediaTraceError):
+        intake.parse_claim(**fields)
+
+
+# --- command line ----------------------------------------------------------
+def test_cli_round_trip(vault, samples, tmp_path, capsys):
+    report = tmp_path / "out.html"
+    assert cli.main(["check", str(samples["1"]), "--date", "2026-12-30", "--report", str(report)]) == 0
+    assert "CONTRADICTION" in capsys.readouterr().out
+    assert cli.main(["verify", "--report", str(report)]) == 0
+    assert cli.main(["sun", "--date", "2024-03-20", "--lat", "0", "--lon", "0", "--height", "1", "--shadow", "1"]) == 0
+    assert cli.main(["check", "missing.jpg"]) == 2
