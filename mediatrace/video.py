@@ -9,6 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import imageio_ffmpeg
+
 from mediatrace.metadata import clean
 from mediatrace.models import Evidence, Finding, MediaTraceError, Result
 
@@ -19,10 +21,11 @@ SCENE_CHANGE = 0.3
 DEMUXERS = {"mp4": "mov", "mov": "mov", "mkv": "matroska", "avi": "avi"}
 
 
-def _run(tool: str, args: list[str]) -> str:
-    binary = shutil.which(tool)
+def _run(tool: str, args: list[str], errors: bool = False) -> str:
+    """Return what the tool printed, from its error stream if asked."""
+    binary = shutil.which(tool) or (imageio_ffmpeg.get_ffmpeg_exe() if tool == "ffmpeg" else None)
     if not binary:
-        raise MediaTraceError(f"{tool} is not installed. Run: winget install Gyan.FFmpeg")
+        raise MediaTraceError(f"{tool} is not installed.")
     if os.path.samefile(Path(binary).resolve().parent, Path.cwd()):
         # Windows looks in the current folder first, where a downloaded file could pose as ffmpeg.
         raise MediaTraceError(f"Refusing to run {tool} from the current folder.")
@@ -32,7 +35,7 @@ def _run(tool: str, args: list[str]) -> str:
         raise MediaTraceError(f"{tool} took over {TIMEOUT} seconds.") from exc
     except subprocess.CalledProcessError as exc:
         raise MediaTraceError(f"{tool} could not read this video.") from exc
-    return done.stdout.decode("utf-8", "replace")
+    return (done.stderr if errors else done.stdout).decode("utf-8", "replace")
 
 
 def _input(evidence: Evidence) -> list[str]:
@@ -41,7 +44,25 @@ def _input(evidence: Evidence) -> list[str]:
 
 
 def probe(evidence: Evidence) -> dict[str, Any]:
+    if not shutil.which("ffprobe"):  # the bundled copy has ffmpeg only
+        return parse_listing(_run("ffmpeg", ["-hide_banner", "-nostdin", *_input(evidence), "-v", "info",
+                                             "-map", "0:v:0?", "-c", "copy", "-t", "0", "-f", "null", "-"], errors=True))
     return json.loads(_run("ffprobe", ["-show_format", "-show_streams", "-of", "json", *_input(evidence)]))
+
+
+def parse_listing(text: str) -> dict[str, Any]:
+    """Read the facts ffmpeg prints about its input, in the shape ffprobe gives."""
+    text = text.replace("\r", "").partition("\nOutput #")[0]
+    head, _, body = text.partition("  Duration: ")
+    tags = {key: value for key, value in re.findall(r"^    (\S[^:\n]*?)\s*: (.*)$", head, re.M)}
+    streams = []
+    for kind, codec, rest in re.findall(r"^  Stream #0:\d+.*?: (Video|Audio): (\w+)(.*)$", body, re.M):
+        size = re.search(r"\b(\d{2,5})x(\d{2,5})\b", rest)
+        streams.append({"codec_type": kind.lower(), "codec_name": codec,
+                        **({"width": int(size[1]), "height": int(size[2])} if size else {})})
+    clock = re.match(r"(\d+):(\d+):([\d.]+)", body)
+    seconds = f"{int(clock[1]) * 3600 + int(clock[2]) * 60 + float(clock[3]):.2f}" if clock else "unknown"
+    return {"format": {"tags": tags, "duration": seconds}, "streams": streams}
 
 
 def keyframes(evidence: Evidence) -> list[Path]:
