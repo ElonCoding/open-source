@@ -71,3 +71,60 @@ def gps_time(gps: dict[int, Any]) -> datetime | None:
         return day + timedelta(hours=h, minutes=m, seconds=s)
     except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError):
         return None
+
+
+def _thumbnail_span(tiff: bytes) -> tuple[int, int] | None:
+    """Find the preview through the second TIFF directory (IFD1).
+
+    Pillow's get_ifd(IFD1) returned nothing for valid files, so this walks the bytes.
+    """
+    order = {b"II": "<", b"MM": ">"}.get(tiff[:2])
+    if order is None:
+        return None
+    try:
+        first = struct.unpack_from(order + "I", tiff, 4)[0]
+        entries = struct.unpack_from(order + "H", tiff, first)[0]
+        second = struct.unpack_from(order + "I", tiff, first + 2 + entries * 12)[0]
+        if second == 0:
+            return None
+        count = struct.unpack_from(order + "H", tiff, second)[0]
+        tags = {}
+        for index in range(count):
+            tag, _, _, value = struct.unpack_from(order + "HHII", tiff, second + 2 + index * 12)
+            tags[tag] = value
+        return tags[THUMB_OFFSET], tags[THUMB_LENGTH]
+    except (struct.error, KeyError):
+        return None
+
+
+def extract_thumbnail(image: Image.Image) -> Image.Image | None:
+    raw = image.info.get("exif", b"")
+    tiff = raw[6:] if raw.startswith(b"Exif\0\0") else raw
+    span = _thumbnail_span(tiff)
+    if span is None:
+        return None
+    try:
+        thumb = Image.open(io.BytesIO(tiff[span[0]:sum(span)]), formats=["JPEG"])
+        if thumb.width * thumb.height > 4_000_000:
+            return None
+        return thumb.convert("RGB")
+    except Exception:  # a broken thumbnail is common and not evidence
+        return None
+
+
+def thumbnail_difference(main: Image.Image, thumb: Image.Image) -> float:
+    """0 = same picture. Letterbox bars are common, so the thumb is trimmed to the photo's shape."""
+    fitted = ImageOps.fit(thumb, _fit_size(thumb.size, main.width / main.height))
+
+    def normal(picture: Image.Image) -> np.ndarray:
+        grey = np.asarray(picture.convert("L").resize((32, 32), Image.Resampling.BOX), dtype=np.float64) / 255
+        return grey - grey.mean()
+
+    return float(np.abs(normal(main) - normal(fitted)).mean() * 2)
+
+
+def _fit_size(size: tuple[int, int], ratio: float) -> tuple[int, int]:
+    width, height = size
+    if width / height > ratio:
+        return max(1, round(height * ratio)), height
+    return width, max(1, round(width / ratio))
