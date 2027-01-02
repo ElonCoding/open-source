@@ -60,3 +60,40 @@ def centre_crop(rgb: np.ndarray) -> np.ndarray:
         start = max(0, (side - MAX_SIDE) // 2) // BLOCK * BLOCK
         return slice(start, start + MAX_SIDE)
     return rgb[span(rgb.shape[0]), span(rgb.shape[1])]
+
+
+def ghost_possible(rgb: np.ndarray, saved_quality: int) -> bool:
+    return saved_quality >= GHOST_QUALITIES[3] + GHOST_STEP and min(rgb.shape[:2]) >= BLOCK * 8
+
+
+def ghost_scan(rgb: np.ndarray, saved_quality: int) -> dict[str, Any] | None:
+    """Farid's JPEG ghost: a region once saved at lower quality Q shows an error dip at Q."""
+    qualities = [q for q in GHOST_QUALITIES if q <= saved_quality]
+    if not ghost_possible(rgb, saved_quality):
+        return None
+    source = rgb.astype(np.float32)
+    errors = np.stack([block_mean(((source - recompress(rgb, q)) ** 2).mean(axis=2)) for q in qualities])
+    textured = block_mean(source.mean(axis=2) ** 2) - block_mean(source.mean(axis=2)) ** 2 > 20
+    best = None
+    for index in range(1, len(qualities) - 1):
+        if qualities[index] > saved_quality - 2 * GHOST_STEP:
+            break  # dips near the final quality come from the final save itself
+        around = (errors[index - 1] + errors[index + 1]) / 2
+        dips = ((around / (errors[index] + 1e-3) > GHOST_DIP) & textured).astype(np.uint8)
+        region = _largest_region(dips)
+        if region and (best is None or region["blocks"] > best["blocks"]):
+            best = {**region, "quality": qualities[index]}
+    return best
+
+
+def _largest_region(mask: np.ndarray) -> dict[str, Any] | None:
+    joined = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    joined = cv2.morphologyEx(joined, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    count, _, stats, _ = cv2.connectedComponentsWithStats(joined, connectivity=4)
+    if count < 2:
+        return None
+    x, y, width, height, area = (int(v) for v in stats[1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))])
+    share = area / mask.size
+    if area < GHOST_MIN_BLOCKS or area / (width * height) < GHOST_MIN_FILL or not GHOST_AREA[0] <= share <= GHOST_AREA[1]:
+        return None
+    return {"box": [x * BLOCK, y * BLOCK, width * BLOCK, height * BLOCK], "blocks": area, "share": round(share, 3)}
