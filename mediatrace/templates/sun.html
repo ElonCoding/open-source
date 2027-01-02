@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Sun and shadow - MediaTrace{% endblock %}
+{% block main %}
+<h1>What time does the shadow say?</h1>
+<p class="lead">Measure an upright object and its shadow in any unit. The ground must be level, and both must be measured free of camera tilt.</p>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<form class="intake" method="post"><fieldset><legend>Place and day</legend><div class="grid">
+<label>Date<input type="date" name="date" required value="{{ form.date }}"></label>
+<label>Local time (optional)<input type="time" name="time" value="{{ form.time }}"></label>
+<label>Hours from UTC<input name="utc_offset" inputmode="decimal" value="{{ form.utc_offset }}" placeholder="5.5"></label>
+<label>Latitude<input name="lat" inputmode="decimal" required value="{{ form.lat }}"></label>
+<label>Longitude<input name="lon" inputmode="decimal" required value="{{ form.lon }}"></label></div></fieldset>
+<fieldset><legend>Shadow</legend><div class="grid"><label>Object height<input name="height" inputmode="decimal" value="{{ form.height }}"></label>
+<label>Shadow length<input name="shadow" inputmode="decimal" value="{{ form.shadow }}"></label></div></fieldset><button>Work it out</button></form>
+{% if answer %}<div class="verdict info">
+{% if answer.guessed_zone %}<p>No UTC offset given. Guessed {{ answer.guessed_zone }} from the longitude. Real clocks can differ by hours.</p>{% endif %}
+{% if answer.now %}<p>At that time the sun is {{ '%.1f'|format(answer.now[0]) }}° high, bearing {{ '%.0f'|format(answer.now[1]) }}°.{% if answer.now[0] > 0 %} Shadows point to {{ '%.0f'|format((answer.now[1] + 180) % 360) }}°.{% endif %}</p>{% endif %}
+{% if answer.elevation is defined %}<p>The shadow means the sun was {{ '%.1f'|format(answer.elevation) }}° high.
+{% if answer.windows %}Possible local times: {% for a, b in answer.windows %}{{ a }} to {{ b }}{{ ', or ' if not loop.last }}{% endfor %}.{% else %}The sun never stood at that height there on that day. The date, the place or the measurement is wrong.{% endif %}</p>{% endif %}
+<p>That day the sun moves between {{ '%.1f'|format(answer.range[0]) }}° and {{ '%.1f'|format(answer.range[1]) }}°.</p></div>{% endif %}
+{% endblock %}

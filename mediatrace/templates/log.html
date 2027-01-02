@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Audit log - MediaTrace{% endblock %}
+{% block main %}
+<h1>Audit log</h1>
+{% if problems is none %}<form class="intake" method="post" data-busy="Checking…"><label>Log hash you saved earlier (optional)<input name="expect_hash" maxlength="64"></label><button>Check all evidence now</button></form>
+{% elif problems %}<div class="verdict contradiction">{% for p in problems %}<p>{{ p }}</p>{% endfor %}</div>{% else %}<p class="verdict info">All evidence files and log entries are intact.</p>{% endif %}
+<p class="lead">Each entry holds the hash of the one before it, so a quiet edit breaks the chain. Someone with full access to this computer could rebuild the whole chain. Keep a copy of the latest hash somewhere else.</p>
+{% if rows %}<p>Latest hash: <code>{{ rows[0].hash }}</code></p>
+<div class="scroll"><table><thead><tr><th>#</th><th>Time (UTC)</th><th>Action</th><th>Detail</th></tr></thead><tbody>{% for row in rows %}<tr><td class="num">{{ row.seq }}</td><td class="num">{{ row.at }}</td><td>{{ row.action }}</td><td><code>{{ row.detail }}</code></td></tr>{% endfor %}</tbody></table></div>{% endif %}
+{% endblock %}
