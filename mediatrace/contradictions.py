@@ -89,3 +89,27 @@ def check_place(claim: Claim, facts: dict) -> list[Finding]:
     if gap > NEAR_KM:
         return [Finding("notice", "GPS is a few km from the claimed place", detail, "City-centre coordinates often cause this.")]
     return [Finding("info", "GPS fits the claimed place", detail, "GPS tags can be edited to fit.")]
+
+
+def check_sun(claim: Claim) -> list[Finding]:
+    if not claim.when or claim.lat is None:
+        return []
+    lowest, highest = sun.day_range(claim.when, claim.lat, claim.lon)
+    exact = claim.has_time and claim.zone_known
+    if exact:
+        height, azimuth = sun.position(claim.when, claim.lat, claim.lon)
+        lowest = highest = height
+        detail = f"At the claimed time the sun was {height:.0f}° high, bearing {azimuth:.0f}°."
+    elif claim.has_time:
+        lowest, highest = sun.range_around(claim.when, GUESSED_ZONE_HOURS, claim.lat, claim.lon)
+        detail = f"Around the claimed time the sun was between {lowest:.0f}° and {highest:.0f}°. Give the UTC offset for an exact answer."
+    else:
+        detail = f"That day the sun moved between {lowest:.0f}° and {highest:.0f}°."
+    caveat = "Depends on your own reading of day or night, and on the right UTC offset."
+    # Civil twilight (-6°) can still look like daylight to a phone camera.
+    if claim.light == "day" and highest < -6 - SUN_MARGIN:
+        return [Finding("contradiction", "Picture shows daylight, but it was night there", detail, caveat)]
+    if claim.light == "night" and lowest > sun.HORIZON + SUN_MARGIN:
+        return [Finding("contradiction", "Picture shows night, but the sun was up there", detail, caveat)]
+    tip = " Shadows should point to about {:.0f}°.".format((azimuth + 180) % 360) if exact and highest > 0 else ""
+    return [Finding("info", "Sun position for the claim", detail + tip, "Compare this with light and shadows in the picture.")]
