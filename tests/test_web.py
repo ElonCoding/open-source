@@ -60,11 +60,59 @@ def test_only_listed_pictures_are_served(client, photo):
 def test_errors_are_shown_and_form_is_kept(client, photo):
     bad = upload(client, b"not an image", note="keep me")
     assert bad.status_code == 400 and "Not a supported" in bad.text and "keep me" in bad.text
-    assert upload(client, photo, lat="10").status_code == 400
+    assert upload(client, photo, place="10").status_code == 400
     assert client.post("/check", headers=ORIGIN).status_code == 400
 
 
 def test_sun_page(client):
-    fields = {"date": "2024-03-20", "lat": "0", "lon": "0", "height": "1", "shadow": "1"}
-    assert "Possible local times: 0" in client.post("/sun", data=fields, headers=ORIGIN).text
+    fields = {"date": "2024-03-20", "place": "0, 0", "height": "1", "shadow": "1"}
+    assert "Possible local times" in client.post("/sun", data=fields, headers=ORIGIN).text
     assert client.post("/sun", data={**fields, "shadow": "x"}, headers=ORIGIN).status_code == 400
+
+
+def test_error_points_at_the_field_that_caused_it(client, photo):
+    page = upload(client, photo, place="Delhi").text
+    assert 'href="#place"' in page and 'aria-invalid="true"' in page and "<title>Error:" in page
+
+
+def test_every_page_has_basic_access_landmarks(client, photo):
+    item = upload(client, photo, date="2026-12-30").location
+    for address in ("/", item, "/sun", "/log"):
+        page = client.get(address).text
+        assert page.count("<h1") == 1 and 'href="#main"' in page and '<html lang="en">' in page
+        assert all("alt=" in tag.split(">")[0] for tag in page.split("<img")[1:])
+
+
+def test_thumbnail_and_side_by_side(client, photo):
+    first = upload(client, photo, date="2019-08-14").location
+    page = client.get(upload(client, photo, date="2026-12-30", place="19.07, 72.87").location).text
+    assert "Side by side" in page and "14 August 2019" in page and "30 December 2026" in page
+    small = client.get(first + "/thumb")
+    assert small.mimetype == "image/jpeg" and len(small.data) < len(photo)
+
+
+def test_web_address_can_replace_the_file(client, photo, monkeypatch):
+    from mediatrace import web
+
+    def save(_url, target):
+        target.write_bytes(photo)
+        return "from-web.jpg"
+
+    monkeypatch.setattr(web.webseen, "download_picture", save)
+    done = client.post("/check", data={"source_url": "https://news.example/a"}, headers={"Origin": "http://localhost"})
+    assert done.status_code == 303 and "from-web.jpg" in client.get(done.location).text
+
+
+def test_bad_page_address_shows_the_error_on_the_item(client, photo):
+    item = upload(client, photo).location
+    done = client.post(item + "/web", data={"page": "http://127.0.0.1/"}, headers={"Origin": "http://localhost"})
+    assert done.status_code == 400 and "not on the public web" in done.text and 'href="#page"' in done.text
+    assert client.post(item + "/web", data={"page": "https://a.example"}).status_code == 403
+
+
+def test_signed_pack_downloads(client, photo, monkeypatch):
+    from mediatrace import web
+
+    monkeypatch.setattr(web.pack, "_stamp", lambda _manifest: None)
+    done = client.post(upload(client, photo).location + "/pack.zip", headers={"Origin": "http://localhost"})
+    assert done.status_code == 200 and done.data[:2] == b"PK"

@@ -420,3 +420,22 @@ def test_same_file_stored_by_many_threads_at_once(vault, tmp_path):
             hashes = {item[1].sha256 for item in pool.map(lambda _, p=path: vault.intake(p, "x.png"), range(8))}
         assert len(hashes) == 1
     assert not list(vault.evidence_dir.glob("*.part"))
+
+
+def test_bundled_ffmpeg_reads_the_same_facts(monkeypatch):
+    from mediatrace import video
+
+    listing = """Input #0, mov,mp4, from 'a.mp4':\r
+  Metadata:\r
+    creation_time   : 2021-05-01T10:00:00.000000Z\r
+    location        : +28.6139+077.2090/\r
+  Duration: 00:01:03.50, start: 0.000000, bitrate: 2 kb/s\r
+  Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(progressive), 1280x720 [SAR 1:1], 10 fps\r
+  Stream #0:1[0x2](und): Audio: aac (LC), 44100 Hz\r
+Output #0, null, to 'pipe:':\r
+  Stream #0:0: Video: h264, 9999x9999\r
+"""
+    info = video.parse_listing(listing)
+    assert info["format"]["duration"] == "63.50" and info["format"]["tags"]["creation_time"].endswith("Z")
+    assert info["streams"] == [{"codec_type": "video", "codec_name": "h264", "width": 1280, "height": 720},
+                               {"codec_type": "audio", "codec_name": "aac"}]
