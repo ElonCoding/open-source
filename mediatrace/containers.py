@@ -44,3 +44,28 @@ def _skip_scan(data: bytes, pos: int) -> int:
             pos += 1
             continue
         return pos
+
+
+def png_chunks(data: bytes) -> Iterator[tuple[bytes, int, int]]:
+    """Yield (type, payload_start, payload_end) up to and including IEND."""
+    pos = 8
+    while pos + 12 <= len(data):
+        length, kind = struct.unpack_from(">I4s", data, pos)
+        end = pos + 8 + length
+        if end + 4 > len(data):
+            return
+        yield kind, pos + 8, end
+        if kind == b"IEND":
+            return
+        pos = end + 4
+
+
+def trailing_data(data: bytes) -> bytes:
+    """Bytes stored after the image officially ends."""
+    if data.startswith(JPEG_MAGIC):
+        ends = [end for marker, _, end in jpeg_segments(data) if marker == 0xD9]
+    elif data.startswith(PNG_MAGIC):
+        ends = [end + 4 for kind, _, end in png_chunks(data) if kind == b"IEND"]
+    else:
+        return b""
+    return data[ends[0]:] if ends else b""
