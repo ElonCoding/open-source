@@ -1,6 +1,6 @@
 # MediaTrace report
 
-Date: 2027-01-02. Version 0.2.0 (adds CLIP match).
+Date: 2027-01-02. Version 0.3.0 (adds web date checks, signed evidence packs and a one-click start).
 
 ## The most important thing
 
@@ -34,10 +34,13 @@ Gaps come from READMEs and descriptions, not from running each tool.
 | Video keyframes matched against photos | Built |
 | Hash-chained custody log, HTML and JSON reports | Built |
 | CLIP match for hard crops, filters and screenshots | Built. One 89 MB download, then offline |
+| First-seen date from a web page, X, TikTok, Instagram or YouTube post, and archive.org | Built. Goes online only when you press the button |
+| Automatic web search for earlier copies (Google Vision) | Built, but only tested with a fake server. Needs your own key |
+| Camera date older than the phone model, and dates changed by ExifTool | Built, for the phone models in `cameras.py` |
 | Audio matching | Next |
-| Web archive lookup for first-seen date | Next. Needs network, so it must be opt-in |
 | HEIC and AVIF input | Next. iPhones use HEIC |
-| Reports signed with a private key | Next |
+| Signed evidence pack with an outside time stamp | Built |
+| One-click start on Windows, ffmpeg included | Built |
 | One "fake %" score | Rejected. It hides weak evidence |
 | Face recognition | Rejected. Privacy harm |
 
@@ -81,11 +84,37 @@ The two columns are separate methods. MediaTrace runs both, so the older method 
 
 These score far better than before because the pictures have real detail. On smooth artwork, both tests missed most edits. A published benchmark found ELA weakest, with a 30.5% hit rate ([MDPI JSAN 15(3):40](https://www.mdpi.com/2224-2708/15/3/40)). MediaTrace shows ELA as a picture only and never raises a finding from it.
 
-Automated tests: 109 pass, 90% line coverage.
+### Real false posts
+
+40 published fact checks about reused pictures and videos, picked at random (fixed seed, at most 5 per site) from 1,366 in the public ClaimReview feed. For each one, MediaTrace took the lead picture of the fact check and looked at up to 10 pages that the fact checker linked.
+
+| Result | Cases |
+|---|---|
+| Picture found, and dated before the false post (warning) | 4 |
+| Picture found, no earlier date | 1 |
+| A linked post is older, but its picture is hidden, so a person must look | 4 |
+| Picture not found on the linked pages | 17 |
+| The fact check has no usable links | 5 |
+| The fact check page could not be read | 9 |
+
+So 26 cases could be tested. MediaTrace found the picture in 5 of them and dated 4 of those before the false post. None reached "contradiction", the strongest level.
+
+False matches: none on 56 control pages taken from other cases. Only 24 of those pages gave a readable picture, so this is a small check. Four of the five matches were compared by eye, and all four were right. The fifth site refused a second visit.
+
+Read these numbers with care:
+
+- The fact checker had already found the links. This measures confirming and dating an earlier copy, **not finding one**.
+- The lead picture is often a collage with stamps on it, not the original post. That makes the test harder than real use.
+- 58 of the 183 linked pages could not be read. Many news sites and archive.today refuse automated visits. MediaTrace does not work around a refusal.
+- In the "person must look" group, an older post can also be another copy of the same false claim. One was only a day older.
+
+To repeat it: `benchmarks/false_posts.py`.
+
+Automated tests: 216 pass.
 
 ## 4. Problems found in review, now fixed
 
-Two reviewers attacked the first version, and a third attacked the CLIP code.
+Two reviewers attacked the first version, a third attacked the CLIP code, and a fourth attacked the web checks and signed packs.
 
 | Problem | Fix |
 |---|---|
@@ -98,10 +127,25 @@ Two reviewers attacked the first version, and a third attacked the CLIP code.
 | Two different clips under one news banner were confirmed as the same | The whole overlap must agree, not only matching points |
 | One damaged record could stop CLIP search | Damaged records are skipped and logged |
 | Two uploads of one file at once could fail | Storage never overwrites, and matching runs one at a time |
+| An archived file with the same name was accepted as proof of an older date | The archived picture itself is downloaded and compared |
+| An archived look-alike was accepted as the same picture | It must match as well as the live one |
+| A YouTube cover changed later was dated by the upload | Only frames from the video itself get the upload date |
+| A page could exhaust memory, stall the reader or crash it (five problems) | Limits on size, depth and total time, and bad input is refused |
+| The README inside a signed pack was not covered by the check | Every file in the pack is checked |
+
+## Access check of the web pages
+
+Checked with axe-core (WCAG 2.2 A and AA, and best practice) on all page types, in light and dark themes, at 1280 and 375 pixels wide. It found 0 violations and no sideways scrolling. This was repeated on the version 0.3.0 pages (20 views). Automated tools find only part of all access problems. No screen reader user has tested it yet.
 
 ## 5. Known limits
 
 - Image decoding has size limits but no time limit or sandbox. Use a virtual machine for files you believe are hostile.
+- Most shared pictures have no metadata. Without an earlier copy, MediaTrace can then say little.
+- Finding an earlier page is your job, through a reverse image search, unless you add a Google key. The Google search has never been run with a real key.
+- X and TikTok hide their pictures from MediaTrace. You must look at the post and tick the box.
+- A page's own date can be changed by its owner, so alone it never gives more than a warning.
+- A signature shows that a pack was not changed. It shows who signed only if you compare the key with one you got from that person. The time stamp shows the pack existed by that time, not that the content is true. No lawyer has reviewed this for court use.
+- Camera dates can still be faked with care. MediaTrace catches only clumsy changes, and calls a date without other support "weak proof".
 - CLIP searches the newest 20,000 pictures in the vault.
 - The vault is not encrypted, and there is no delete button yet.
 - Very large uploads pass through the system temp folder first.
@@ -114,5 +158,5 @@ Two reviewers attacked the first version, and a third attacked the CLIP code.
 | Work | Model |
 |---|---|
 | GitHub numbers | Haiku |
-| Feature research, correctness review, CLIP review | Sonnet |
+| Feature research, correctness review, CLIP review, web and signing review | Sonnet |
 | Security review, design and code | Opus |
