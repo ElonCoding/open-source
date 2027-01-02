@@ -1,0 +1,46 @@
+"""Byte-level walkers for JPEG and PNG. They see what image decoders ignore."""
+
+import struct
+from collections.abc import Iterator
+
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+JPEG_MAGIC = b"\xff\xd8"
+
+
+def jpeg_segments(data: bytes) -> Iterator[tuple[int, int, int]]:
+    """Yield (marker, payload_start, payload_end) up to and including EOI."""
+    pos = 2
+    while pos + 2 <= len(data):
+        if data[pos] != 0xFF:
+            return
+        marker = data[pos + 1]
+        if marker == 0xFF:  # fill byte
+            pos += 1
+            continue
+        if marker == 0xD9:
+            yield marker, pos + 2, pos + 2
+            return
+        if pos + 4 > len(data):
+            return
+        length = struct.unpack_from(">H", data, pos + 2)[0]
+        if length < 2:
+            return
+        end = pos + 2 + length
+        yield marker, pos + 4, end
+        pos = _skip_scan(data, end) if marker == 0xDA else end
+
+
+def _skip_scan(data: bytes, pos: int) -> int:
+    """Skip entropy-coded data to the next real marker."""
+    while True:
+        pos = data.find(b"\xff", pos)
+        if pos < 0 or pos + 1 >= len(data):
+            return len(data)
+        following = data[pos + 1]
+        if following == 0 or 0xD0 <= following <= 0xD7:
+            pos += 2
+            continue
+        if following == 0xFF:
+            pos += 1
+            continue
+        return pos
