@@ -186,6 +186,36 @@ class Vault:
         records = sorted((_record(row) for row in rows if row), key=lambda r: r.added_at)
         return [_sighting(record, matches[record.id]) for record in records]
 
+    # --- CLIP vectors ---------------------------------------------------
+    def embeddings(self) -> Iterator[tuple[str, str, np.ndarray]]:
+        with self._connect() as db:
+            rows = db.execute("SELECT * FROM embeddings ORDER BY rowid DESC LIMIT ?", (EMBEDDING_LIMIT + 1,)).fetchall()
+        if len(rows) > EMBEDDING_LIMIT:
+            log.warning("CLIP searched only the newest %s pictures in this vault", EMBEDDING_LIMIT)
+        for row in rows[:EMBEDDING_LIMIT]:
+            if not row["vectors"] or len(row["vectors"]) % VECTOR_BYTES:
+                log.warning("damaged CLIP vectors for %s were skipped", row["media_id"])
+                continue
+            yield row["media_id"], row["picture"], np.frombuffer(row["vectors"], np.float16).reshape(-1, 512).astype(np.float32)
+
+    def add_embeddings(self, media_id: str, vectors: dict[str, np.ndarray]) -> None:
+        with self._connect() as db:
+            _insert_embeddings(db, media_id, vectors)
+
+    def without_embeddings(self) -> list[Record]:
+        with self._connect() as db:
+            rows = db.execute("SELECT * FROM media WHERE id NOT IN (SELECT media_id FROM embeddings) ORDER BY rowid").fetchall()
+        return [_record(row) for row in rows]
+
+    def picture_path(self, media_id: str, name: str) -> Path | None:
+        """File behind a stored picture name, or None if it is missing."""
+        if name != ORIGINAL:
+            return self.artifact_path(media_id, name)
+        record = self.get(media_id)
+        if record is None or not SHA256.fullmatch(record.sha256) or record.fmt not in IMAGE_FORMATS.values():
+            return None
+        path = self.evidence_dir / f"{record.sha256}.{record.fmt}"
+        return path if path.is_file() else None
 
     # --- audit log ------------------------------------------------------
     def log(self, action: str, detail: dict[str, Any]) -> str:
