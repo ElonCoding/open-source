@@ -296,3 +296,127 @@ def test_cli_round_trip(vault, samples, tmp_path, capsys):
     assert cli.main(["verify", "--report", str(report)]) == 0
     assert cli.main(["sun", "--date", "2024-03-20", "--lat", "0", "--lon", "0", "--height", "1", "--shadow", "1"]) == 0
     assert cli.main(["check", "missing.jpg"]) == 2
+
+
+# --- regressions found in review -------------------------------------------
+def test_fixed_camera_with_new_object_is_not_the_same_media():
+    first = demo.scene(1)
+    second = first.copy()
+    second[300:460, 500:660] = (250, 250, 250)
+    match = fingerprint.compare(prints(second), prints(first))
+    assert match is None or match.kind != "copy"
+
+
+def test_caption_mentioning_ai_is_not_an_ai_label(vault, tmp_path):
+    exif = Image.Exif()
+    exif[0x010E] = "Artists protest against Midjourney"
+    path = tmp_path / "news.jpg"
+    path.write_bytes(demo.jpeg_bytes(demo.scene(1), exif=exif))
+    assert titles(check(vault, path, date="2024-01-01"), "warning") == []
+
+
+def test_partial_ai_edit_is_a_warning_not_a_contradiction(vault, tmp_path):
+    xmp = b'<x:xmpmeta>http://cv.iptc.org/newscodes/digitalsourcetype/compositeWithTrainedAlgorithmicMedia</x:xmpmeta>'
+    path = tmp_path / "edit.jpg"
+    Image.fromarray(demo.scene(1)).save(path, "JPEG", xmp=xmp)
+    record = check(vault, path, date="2024-01-01")
+    assert titles(record, "contradiction") == [] and "File carries a hint of AI use" in titles(record, "warning")
+
+
+def test_parallel_uploads_see_each_other(vault, samples):
+    errors = []
+
+    def work(year):
+        try:
+            run(vault, samples["2"], "x.jpg", intake.parse_claim(date=f"{year}-01-01"))
+        except Exception as exc:  # collected for the assertion below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=work, args=(year,)) for year in range(2020, 2024)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == [] and vault.verify() == []
+    assert sum(record.count("contradiction") > 0 for record in vault.recent()) == 3
+
+
+def test_rotated_storage_still_matches(vault, samples, tmp_path):
+    check(vault, samples["1"], date="2019-08-14")
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    path = tmp_path / "sideways.jpg"
+    path.write_bytes(demo.jpeg_bytes(np.rot90(demo.scene(1)).copy(), exif=exif))
+    assert "Same media already filed with a different story" in titles(check(vault, path, date="2026-12-30"), "contradiction")
+
+
+def test_broken_clock_keeps_other_metadata(vault, tmp_path):
+    path = tmp_path / "odd.jpg"
+    path.write_bytes(demo.jpeg_bytes(demo.scene(1), exif=demo.camera_exif("0001:01:01 00:00:00", 28.6, 77.2)))
+    assert "GPS position inside file" in titles(check(vault, path))
+
+
+def test_skipped_ghost_test_is_admitted(vault, tmp_path):
+    path = tmp_path / "low.jpg"
+    path.write_bytes(demo.jpeg_bytes(demo.scene(1), 45))
+    assert "JPEG ghost test was not run" in titles(check(vault, path))
+
+
+def test_jpeg_scan_bomb_is_refused(tmp_path):
+    data = demo.jpeg_bytes(demo.scene(1, (64, 64)))
+    path = tmp_path / "bomb.jpg"
+    path.write_bytes(data[:-2] + b"\xff\xda\x00\x02" * 200 + data[-2:])
+    with pytest.raises(MediaTraceError, match="abnormal"):
+        intake.identify(path)
+
+
+@pytest.mark.parametrize("change", ["UPDATE media SET claim = '{}'", "UPDATE media SET name = 'other.jpg'", "UPDATE media SET md5 = 'x'"])
+def test_verify_covers_the_whole_record(vault, samples, change):
+    check(vault, samples["2"])
+    with sqlite3.connect(vault.home / "vault.db") as db:
+        db.execute(change)
+    assert any("record changed" in p for p in vault.verify())
+
+
+def test_verify_covers_pictures_second_entries_and_cut_logs(vault, samples):
+    record = check(vault, samples["2"])
+    saved_hash = vault.audit()[-1]["hash"]
+    assert vault.verify(saved_hash) == []
+    (vault.artifact_dir / record.id / "ela.png").write_bytes(b"x")
+    assert any("ela.png" in p for p in vault.verify())
+    vault.log("analysis", {"media": record.id, "results_sha256": "x"})
+    assert any("second analysis" in p for p in vault.verify())
+    assert any("not in this log" in p for p in vault.verify("ab" * 32))
+
+
+def test_doctored_vault_cannot_put_local_files_in_a_report(vault, samples):
+    record = check(vault, samples["2"])
+    (vault.home / "secret.png").write_bytes(b"TOPSECRET")
+    with sqlite3.connect(vault.home / "vault.db") as db:
+        db.execute("UPDATE media SET results = replace(results, 'ela.png', '../../secret.png')")
+    assert b"VE9QU0VDUkVU" not in build(vault, vault.get(record.id), "html")
+
+
+def test_old_vault_is_upgraded_in_place(vault, samples):
+    check(vault, samples["2"], date="2024-01-01")
+    with sqlite3.connect(vault.home / "vault.db") as db:
+        db.execute("ALTER TABLE fingerprints DROP COLUMN thumb")
+    record = check(Vault(), samples["2"], date="2024-01-01")
+    assert "You already have this media" in titles(record)
+
+
+def test_c2pa_reader_is_kept_offline():
+    """Each of these, if loosened, lets a file trigger a request to a host it names."""
+    settings = provenance.C2PA_SETTINGS
+    assert settings["verify"] == {"remote_manifest_fetch": False, "ocsp_fetch": False}
+    assert settings["core"] == {"decode_identity_assertions": False, "allowed_network_hosts": []}
+
+
+def test_same_file_stored_by_many_threads_at_once(vault, tmp_path):
+    for trial in range(15):
+        path = tmp_path / f"{trial}.png"
+        Image.fromarray(np.full((64, 64, 3), trial, np.uint8)).save(path)
+        with ThreadPoolExecutor(8) as pool:
+            hashes = {item[1].sha256 for item in pool.map(lambda _, p=path: vault.intake(p, "x.png"), range(8))}
+        assert len(hashes) == 1
+    assert not list(vault.evidence_dir.glob("*.part"))
