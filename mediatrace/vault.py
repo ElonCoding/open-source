@@ -98,6 +98,7 @@ class Vault:
     def __init__(self, home: Path | None = None) -> None:
         self.home = home or default_home()
         self.match_lock = threading.Lock()
+        self._store_lock = threading.Lock()
         self.evidence_dir = self.home / "evidence"
         self.artifact_dir = self.home / "artifacts"
         for folder in (self.evidence_dir, self.artifact_dir):
@@ -123,14 +124,15 @@ class Vault:
         kind, fmt = identify(source)
         sha256, md5 = hash_file(source)
         stored = self.evidence_dir / f"{sha256}.{fmt}"
-        if not stored.exists():
-            partial = stored.with_suffix(f".{uuid.uuid4().hex}.part")
-            shutil.copyfile(source, partial)
-            try:
-                # Not replace(): on Windows, overwriting breaks another upload that is reading the file.
-                partial.rename(stored)
-            except FileExistsError:  # the same file arrived twice at once; the first copy is kept
-                partial.unlink()
+        # Windows refuses to open a file during its rename, so only one upload stores at a time.
+        with self._store_lock:
+            if not stored.exists():
+                partial = stored.with_suffix(f".{uuid.uuid4().hex}.part")
+                shutil.copyfile(source, partial)
+                try:
+                    partial.rename(stored)
+                except FileExistsError:  # another MediaTrace program stored the same file first
+                    partial.unlink()
         if hash_file(stored)[0] != sha256:
             raise MediaTraceError("The stored copy does not match its hash. Check the disk, then run: python -m mediatrace verify")
         media_id = uuid.uuid4().hex
