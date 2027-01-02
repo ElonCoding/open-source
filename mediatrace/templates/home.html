@@ -1,31 +1,36 @@
-{% extends "base.html" %}
+{% extends "base.html" %}{% from "_parts.html" import icon, problem, bad, when_fields %}
+{% block title %}{{ 'Error: ' if error }}Check media - MediaTrace{% endblock %}
 {% block main %}
 <h1>Does the picture fit the story?</h1>
-<p class="lead">Add a file and what its source claims. MediaTrace looks for facts that cannot both be true. The file stays on this computer.</p>
-{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-<form class="intake" method="post" action="{{ url_for('check') }}" enctype="multipart/form-data" data-busy="Checking…">
-  <fieldset><legend>The file</legend>
-    <label class="drop" for="file"><span id="picked">Drop a picture or video here, or choose one</span><small>JPEG, PNG, WebP, TIFF, GIF, BMP, MP4, MOV, MKV, WebM, AVI. Pictures up to 100 MB, video up to 500 MB.</small>
-    <input id="file" type="file" name="file" accept="image/*,video/*,.mkv" required></label>
-    <label>Case name<input name="case" list="cases" maxlength="100" value="{{ form.case }}" placeholder="Unsorted"></label>
-    <datalist id="cases">{% for name in cases %}<option value="{{ name }}">{% endfor %}</datalist>
-  </fieldset>
-  <fieldset><legend>The claim</legend>
-    <div class="grid">
-      <label>Date<input type="date" name="date" value="{{ form.date }}"></label>
-      <label>Local time<input type="time" name="time" value="{{ form.time }}"></label>
-      <label>Hours from UTC<input name="utc_offset" inputmode="decimal" value="{{ form.utc_offset }}" placeholder="5.5"></label>
-      <label>Latitude<input name="lat" inputmode="decimal" value="{{ form.lat }}" placeholder="28.6139"></label>
-      <label>Longitude<input name="lon" inputmode="decimal" value="{{ form.lon }}" placeholder="77.2090"></label>
-      <label>Light you see<select name="light">{% for v, t in (('unknown','Not sure'),('day','Daylight'),('night','Night')) %}<option value="{{ v }}" {{ 'selected' if form.light == v }}>{{ t }}</option>{% endfor %}</select></label>
-    </div>
-    <label>Public address of the media<input type="url" name="source_url" value="{{ form.source_url }}" placeholder="https://"></label>
-    <label>Note<textarea name="note" rows="2" maxlength="2000">{{ form.note }}</textarea></label>
-  </fieldset>
-  <button>Check this media</button>
+<p class="lead">Add a file, then say what its source claims. MediaTrace looks for facts that cannot both be true.</p>
+{{ problem(error, 'Your answers are kept. Please choose the file again.' if form else '') }}
+<form class="check" method="post" action="{{ url_for('check') }}" enctype="multipart/form-data" data-busy="Checking…">
+<section class="panel" aria-labelledby="file-title"><h2 id="file-title">The file</h2>
+  <div class="drop"><img id="preview" alt="Preview of the chosen file" hidden>
+    <p id="picked">Drop a picture or video here</p>
+    <label class="button quiet" for="file">Choose a file</label>
+    <input id="file" type="file" name="file" accept="image/*,video/*,.mkv" aria-describedby="file-hint"{{ bad(error, 'file') }}></div>
+  <p class="hint" id="file-hint">JPEG, PNG, WebP, TIFF, GIF or BMP up to 100 MB. MP4, MOV, MKV, WebM or AVI up to 500 MB.</p>
+  <div class="field"><label for="source_url">Or paste the web address of the picture</label><input id="source_url" type="url" name="source_url" value="{{ form.source_url }}" aria-describedby="url-hint"{{ bad(error, 'source_url') }}><p class="hint" id="url-hint">With no file, MediaTrace downloads the picture from there. With a file, the address is kept for web searches.</p></div>
+</section>
+<section class="panel" aria-labelledby="claim-title"><h2 id="claim-title">The claim</h2>
+  <p class="hint">Leave blank what you do not know. A date and a place give the strongest checks.</p>
+  {{ when_fields(form, error) }}
+  <fieldset><legend>What light do you see in it?</legend><div class="choices">{% for v, t in (('unknown','Not sure'),('day','Daylight'),('night','Night')) %}<label><input type="radio" name="light" value="{{ v }}"{{ ' checked' if (form.light or 'unknown') == v }}><span>{{ t }}</span></label>{% endfor %}</div></fieldset>
+  <details{{ ' open' if form.note or form.case }}><summary>Add a case name or note</summary>
+    <div class="field"><label for="case">Case name</label><input id="case" name="case" list="cases" maxlength="100" value="{{ form.case }}"><datalist id="cases">{% for name in cases %}<option value="{{ name }}">{% endfor %}</datalist></div>
+    <div class="field"><label for="note">Note</label><textarea id="note" name="note" rows="3" maxlength="2000">{{ form.note }}</textarea></div></details>
+  <div class="submit"><button>Check this media</button><p class="busy" role="status"></p></div>
+</section>
 </form>
-<h2>Checked media</h2>
-{% if rows %}<div class="scroll"><table><thead><tr><th>File</th><th>Case</th><th>Result</th><th>Added (UTC)</th></tr></thead><tbody>
-{% for record, level, sentence in rows %}<tr><td><a href="{{ url_for('item', media_id=record.id) }}">{{ record.name }}</a></td><td>{{ record.case_name }}</td><td><span class="mark {{ level }}">{{ sentence }}</span></td><td class="num">{{ record.added_at[:16]|replace('T',' ') }}</td></tr>{% endfor %}
-</tbody></table></div>{% else %}<p>Nothing yet. To get safe sample files, run <code>python -m mediatrace demo</code>.</p>{% endif %}
+{% if not clip_on %}<form class="panel setup" method="post" action="{{ url_for('turn_on_clip') }}" data-busy="Downloading…"><h2>Find harder copies too</h2>
+<p>CLIP match finds hard crops, filtered copies and screenshots in your vault. It needs one 89 MB download from huggingface.co. After that it works offline.</p>
+<div class="submit"><button class="quiet">Download and turn on</button><p class="busy" role="status"></p></div></form>{% endif %}
+<section aria-labelledby="past"><div class="heading-row"><h2 id="past">Checked media</h2>
+{% if rows %}<div class="filter" hidden><label for="filter">Filter by name, case or result</label><input id="filter" type="search"><span id="filter-count" role="status"></span></div>{% endif %}</div>
+{% if rows %}<ul class="history">{% for record, level, text in rows %}
+<li><a href="{{ url_for('item', media_id=record.id) }}"><img src="{{ url_for('thumb', media_id=record.id) }}" alt="" loading="lazy" width="112" height="84">
+<span class="what"><strong>{{ record.name }}</strong><span class="hint">{{ record.case_name }}, added {{ record.added_at[:16]|replace('T',' ') }} UTC</span></span>
+<span class="mark {{ level }}">{{ icon(level) }}{{ text }}</span></a></li>{% endfor %}</ul>
+{% else %}<p>Nothing here yet. Add your first file above, or run <code>python -m mediatrace demo</code> to get safe samples.</p>{% endif %}</section>
 {% endblock %}

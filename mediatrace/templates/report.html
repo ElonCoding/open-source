@@ -1,24 +1,27 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>MediaTrace report: {{ record.name }}</title>
 <style>
-body{font:15px/1.5 "Segoe UI",system-ui,sans-serif;color:#1c2321;max-width:820px;margin:40px auto;padding:0 20px}
-h1{font-size:26px;margin:0}h2{font-size:18px;margin:32px 0 8px;border-bottom:1px solid #b9c2bd}
-.line{font-size:19px;padding:14px 16px;background:#eef1ee;margin:20px 0}.contradiction{background:#f9dcd3}.warning{background:#f8ebc4}
-table{border-collapse:collapse;width:100%;font-size:13px}td,th{text-align:left;vertical-align:top;padding:5px 8px 5px 0;border-bottom:1px solid #dde2df;overflow-wrap:anywhere}
-.f{padding:8px 0;border-bottom:1px solid #dde2df;break-inside:avoid}.f b{display:block}.f small{color:#55605b}
+body{font:15px/1.5 "Segoe UI",system-ui,sans-serif;color:#2a1d14;max-width:820px;margin:40px auto;padding:0 20px}
+h1{font-size:26px;margin:0}h2{font-size:18px;margin:32px 0 8px;border-bottom:1px solid #b9a78f}
+.line{font-size:19px;padding:14px 16px;background:#efe7da;margin:20px 0}.contradiction{background:#fde8ec;border-left:6px solid #b00030}.warning{background:#fbf0c8;border-left:6px solid #6b5000}
+table{border-collapse:collapse;width:100%;font-size:13px}td,th{text-align:left;vertical-align:top;padding:5px 8px 5px 0;border-bottom:1px solid #ddd3c3;overflow-wrap:anywhere}
+.f{padding:8px 0;border-bottom:1px solid #ddd3c3;break-inside:avoid}.f b{display:block}.f small{color:#62564a}
 img{max-width:100%;max-height:420px;display:block}figure{margin:12px 0;break-inside:avoid}code{font-size:12px;overflow-wrap:anywhere}
 </style></head><body>
 <h1>{{ record.name }}</h1><p>Case: {{ record.case_name }}. Made by {{ tool }} at {{ made_at }}.</p>
 <p class="line {{ level }}">{{ summary }}</p>
-<h2>What was claimed</h2>
-<table>{% for key, value in record.claim.items() if value not in (None, '', False, 'unknown') and key not in ('has_time', 'zone_known') %}<tr><th>{{ key|replace('_',' ') }}</th><td>{{ value }}</td></tr>{% else %}<tr><td>No claim was entered.</td></tr>{% endfor %}</table>
+<h2>The claim against the evidence</h2>
+<table><tr><th>Topic</th><th>The source says</th><th>The evidence says</th><th>Result</th></tr>{% for row in rows %}<tr><th>{{ row.topic }}</th><td>{{ row.claimed }}</td><td>{{ row.found }}</td><td>{{ row.status }}</td></tr>{% endfor %}</table>
+<p>"Fits" means no clash was found. It does not mean the claim is true.</p>
+{% if record.claim.source_url %}<p>Web address: {{ record.claim.source_url }}</p>{% endif %}{% if record.claim.note %}<p>Note: {{ record.claim.note }}</p>{% endif %}
 <h2>Findings</h2>
 {% for level in ('contradiction','warning','notice','info') %}{% for f in record.findings if f.level == level %}
 <div class="f"><b>{{ level|capitalize }}: {{ f.title }}</b>{{ f.detail }}{% if f.caveat %}<br><small>But: {{ f.caveat }}</small>{% endif %}</div>{% endfor %}{% endfor %}
 {% for r in record.results if r.status != 'ok' %}<div class="f"><b>Not run: {{ r.analyzer }}</b>{{ r.message }}</div>{% endfor %}
+{% if web %}<h2>Web pages checked</h2>{% for w in web %}<div class="f"><b>{{ w.title }}</b>{{ w.url }}{% for day, basis, proof in w.dates %}<br>{{ day }}: {{ basis }}. Proof: {{ proof }}{% endfor %}</div>{% endfor %}{% endif %}
 <h2>File facts</h2>
 <table><tr><th>SHA-256</th><td><code>{{ record.sha256 }}</code></td></tr><tr><th>MD5</th><td><code>{{ record.md5 }}</code></td></tr><tr><th>Size</th><td>{{ '{:,}'.format(record.size) }} bytes</td></tr>
-{% for r in record.results %}{% for key, value in r.facts.items() if value %}<tr><th>{{ key|replace('_',' ') }}</th><td>{{ value }}</td></tr>{% endfor %}{% endfor %}</table>
+{% for r in record.results %}{% for key, value in r.facts.items() if value and key != 'web' %}<tr><th>{{ key|replace('_',' ') }}</th><td>{{ value }}</td></tr>{% endfor %}{% endfor %}</table>
 {% if pictures %}<h2>Working pictures</h2>{% for name, src in pictures %}<figure><img src="{{ src }}" alt="{{ name }}"><figcaption>{{ name }}</figcaption></figure>{% endfor %}{% endif %}
 <h2>Chain of custody</h2>
 <table><tr><th>Time (UTC)</th><th>Action</th><th>Log hash</th></tr>{% for row in trail %}<tr><td>{{ row.at }}</td><td>{{ row.action }}</td><td><code>{{ row.hash }}</code></td></tr>{% endfor %}</table>

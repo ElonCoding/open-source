@@ -9,7 +9,7 @@ from mediatrace import __version__, sun
 from mediatrace.intake import parse_claim
 from mediatrace.models import LEVELS, MediaTraceError
 from mediatrace.pipeline import bottom_line, run
-from mediatrace.vault import Vault
+from mediatrace.vault import Record, Vault
 
 
 def _claim_options(parser: argparse.ArgumentParser) -> None:
@@ -47,6 +47,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     verify.add_argument("--expect-hash", default="", help="a log hash you saved earlier; finds removed entries")
 
+    online = commands.add_parser("online", help="check web pages for an earlier copy of an item")
+    online.add_argument("item", help="item id, shown by 'check'")
+    online.add_argument("pages", nargs="+", help="web addresses to check")
+
+    online.add_argument("--seen", action="store_true", help="you opened the page and saw the same picture there")
+
+    bundle = commands.add_parser("pack", help="save a signed evidence pack with an outside time stamp")
+    bundle.add_argument("item", help="item id, shown by 'check'")
+    bundle.add_argument("out", type=Path, help="name of the .zip to write")
+
+    judge = commands.add_parser("verify-pack", help="check a signed evidence pack from anyone")
+    judge.add_argument("file", type=Path)
+    judge.add_argument("--key", default="", help="key fingerprint the signer gave you")
+
     commands.add_parser("clip", help="turn on CLIP match: downloads an 89 MB model once, then indexes your vault")
 
     demo = commands.add_parser("demo", help="create sample files to try the tool on")
@@ -62,7 +76,7 @@ def _check(args: argparse.Namespace) -> int:
     claim = parse_claim(args.date, args.time, args.utc_offset, args.lat, args.lon, args.light, args.url)
     vault = Vault()
     record = run(vault, args.file, args.file.name, claim, args.case)
-    print(f"\n{record.name}\nSHA-256 {record.sha256}\n\n>> {bottom_line(record)[1]}\n")
+    print(f"\n{record.name}\nItem {record.id}\nSHA-256 {record.sha256}\n\n>> {bottom_line(record)[1]}\n")
     for finding in sorted(record.findings, key=lambda f: -LEVELS.index(f["level"])):
         print(f"[{finding['level'].upper()}] {finding['title']}\n    {finding['detail']}")
         if finding["caveat"]:
@@ -119,6 +133,55 @@ def _verify(args: argparse.Namespace) -> int:
     return 1 if problems else 0
 
 
+def _item(vault: Vault, media_id: str) -> Record:
+    record = vault.get(media_id)
+    if record is None:
+        raise MediaTraceError(f"No item with this id: {media_id}")
+    return record
+
+
+def _online(args: argparse.Namespace) -> int:
+    from mediatrace import webseen
+
+    vault, failed = Vault(), 0
+    for page in args.pages:
+        try:
+            result = webseen.check(vault, _item(vault, args.item), page, args.seen)
+        except MediaTraceError as exc:
+            failed += 1
+            print(f"[NOT READ] {page}\n    {exc}")
+            continue
+        for finding in result.findings:
+            print(f"[{finding.level.upper()}] {finding.title}\n    {finding.detail}\n    But: {finding.caveat}")
+        if result.message:
+            print(f"    Note: {result.message}")
+    return 1 if failed else 0
+
+
+def _pack(args: argparse.Namespace) -> int:
+    from mediatrace import pack
+
+    vault = Vault()
+    record = _item(vault, args.item)
+    with args.out.open("xb") as file:
+        stamped = pack.build(vault, record, file)
+    print(f"Saved {args.out.resolve()}" + ("" if stamped else "\nNo outside time stamp: SSL.com could not be reached."))
+    return 0
+
+
+def _verify_pack(args: argparse.Namespace) -> int:
+    from mediatrace import pack
+
+    verdict = pack.verify(args.file)
+    problems = list(verdict.problems)
+    if args.key and not pack.same_key(args.key, verdict.signer):
+        problems.append("The pack was signed with a different key than the one you gave.")
+    print("\n".join(problems) if problems else "OK. Nothing in the pack changed since it was signed.")
+    print(f"Signer key: {verdict.signer}")
+    print(f"Existed at: {verdict.stamped:%Y-%m-%d %H:%M} UTC, says SSL.com" if verdict.stamped else "No outside time stamp.")
+    return 1 if problems else 0
+
+
 def _web(args: argparse.Namespace) -> int:
     from mediatrace.web import serve
 
@@ -154,7 +217,8 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     args = build_parser().parse_args(argv)
-    handlers = {"web": _web, "check": _check, "sun": _sun, "verify": _verify, "clip": _clip, "demo": _demo}
+    handlers = {"web": _web, "check": _check, "sun": _sun, "verify": _verify, "clip": _clip, "demo": _demo,
+                "online": _online, "pack": _pack, "verify-pack": _verify_pack}
     try:
         return handlers[args.command](args)
     except (MediaTraceError, OSError) as exc:

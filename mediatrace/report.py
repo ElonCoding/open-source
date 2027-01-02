@@ -7,7 +7,7 @@ from pathlib import Path
 
 from jinja2 import Environment, PackageLoader, select_autoescape
 
-from mediatrace import __version__
+from mediatrace import __version__, summary
 from mediatrace.models import now_iso
 from mediatrace.pipeline import bottom_line
 from mediatrace.vault import Record, Vault
@@ -35,7 +35,7 @@ def build(vault: Vault, record: Record, fmt: str) -> bytes:
     else:
         env = Environment(loader=PackageLoader("mediatrace"), autoescape=select_autoescape(["html"]))
         content = env.get_template("report.html").render(
-            record=record, level=level, trail=trail, pictures=_pictures(vault, record), **meta).encode()
+            record=record, level=level, trail=trail, rows=summary.comparison(record), web=summary.web_checks(record), pictures=_pictures(vault, record), **meta).encode()
     vault.log("report", {"media": record.id, "format": fmt, "sha256": hashlib.sha256(content).hexdigest()})
     return content
 

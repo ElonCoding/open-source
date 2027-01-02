@@ -1,10 +1,11 @@
-{% extends "base.html" %}
+{% extends "base.html" %}{% from "_parts.html" import icon %}
 {% block title %}Audit log - MediaTrace{% endblock %}
 {% block main %}
 <h1>Audit log</h1>
-{% if problems is none %}<form class="intake" method="post" data-busy="Checking…"><label>Log hash you saved earlier (optional)<input name="expect_hash" maxlength="64"></label><button>Check all evidence now</button></form>
-{% elif problems %}<div class="verdict contradiction">{% for p in problems %}<p>{{ p }}</p>{% endfor %}</div>{% else %}<p class="verdict info">All evidence files and log entries are intact.</p>{% endif %}
-<p class="lead">Each entry holds the hash of the one before it, so a quiet edit breaks the chain. Someone with full access to this computer could rebuild the whole chain. Keep a copy of the latest hash somewhere else.</p>
-{% if rows %}<p>Latest hash: <code>{{ rows[0].hash }}</code></p>
-<div class="scroll"><table><thead><tr><th>#</th><th>Time (UTC)</th><th>Action</th><th>Detail</th></tr></thead><tbody>{% for row in rows %}<tr><td class="num">{{ row.seq }}</td><td class="num">{{ row.at }}</td><td>{{ row.action }}</td><td><code>{{ row.detail }}</code></td></tr>{% endfor %}</tbody></table></div>{% endif %}
+<p class="lead">Every step is recorded here. Each entry holds the hash of the one before it, so a quiet edit breaks the chain.</p>
+{% if problems %}<div class="verdict contradiction" role="alert">{{ icon('contradiction') }}<div><p class="says">{{ problems|length }} problem{{ 's' if problems|length > 1 }} found</p><ul>{% for p in problems %}<li>{{ p }}</li>{% endfor %}</ul></div></div>
+{% elif problems is not none %}<div class="verdict info" role="status">{{ icon('info') }}<div><p class="says">All evidence files and log entries are intact.</p></div></div>{% endif %}
+<form class="panel verify" method="post" data-busy="Checking…"><div class="field"><label for="expect_hash">Log hash you saved earlier (optional)</label><input id="expect_hash" name="expect_hash" maxlength="64" autocomplete="off" spellcheck="false" aria-describedby="hash-hint"><p class="hint" id="hash-hint">It reveals entries that were removed since.</p></div><div class="submit"><button>Check all evidence now</button><p class="busy" role="status"></p></div></form>
+{% if rows %}<h2>Latest hash</h2><p><code>{{ rows[0].hash }}</code></p><p class="hint">Save a copy on another device. Someone with full access to this computer could rebuild the whole chain.</p>
+<h2>Entries</h2><div class="scroll" tabindex="0" role="region" aria-label="Log entries"><table><thead><tr><th scope="col">No.</th><th scope="col">Time (UTC)</th><th scope="col">What happened</th><th scope="col">Technical detail</th></tr></thead><tbody>{% for row in rows %}<tr><td class="num">{{ row.seq }}</td><td class="num">{{ row.at[:19]|replace('T',' ') }}</td><td>{{ actions.get(row.action, row.action) }}</td><td><details class="plain"><summary>Show<span class="sr"> detail of entry {{ row.seq }}</span></summary><code>{{ row.detail }}</code></details></td></tr>{% endfor %}</tbody></table></div>{% else %}<p>No entries yet. They appear when you check your first file.</p>{% endif %}
 {% endblock %}

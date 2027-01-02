@@ -1,32 +1,58 @@
-{% extends "base.html" %}
-{% block title %}{{ record.name }} - MediaTrace{% endblock %}
+{% extends "base.html" %}{% from "_parts.html" import icon, problem, bad %}
+{% block title %}{{ 'Error: ' if error }}{{ record.name }} - MediaTrace{% endblock %}
+{% macro finding(f) %}<article class="finding {{ f.level }}"><h3>{{ icon(f.level) }}<span>{{ f.title }}</span></h3><p>{{ f.detail }}</p>{% if f.caveat %}<p class="hint">Keep in mind: {{ f.caveat }}</p>{% endif %}</article>{% endmacro %}
+{% set strong = record.findings|selectattr('level','in',('contradiction','warning'))|list %}
+{% set weak = record.findings|selectattr('level','in',('notice','info'))|list %}
 {% block main %}
-<p class="crumb">Case: {{ record.case_name }}</p>
-<h1>{{ record.name }}</h1>
-<p class="verdict {{ level }}">{{ sentence }}</p>
-<div class="columns"><section>
-<h2>Findings</h2>
-{% for level in ('contradiction','warning','notice','info') %}{% for f in record.findings if f.level == level %}
-<article class="finding {{ level }}"><span class="tag">{{ {'contradiction':'Conflict','warning':'Look closer','notice':'Note','info':'For context'}[level] }}</span>
-<h3>{{ f.title }}</h3><p>{{ f.detail }}</p>{% if f.caveat %}<p class="but">But: {{ f.caveat }}</p>{% endif %}</article>{% endfor %}{% endfor %}
-{% for r in record.results if r.status == 'error' %}<article class="finding warning"><span class="tag">Not run</span><h3>{{ r.analyzer }}</h3><p>{{ r.message }}</p></article>{% endfor %}
-{% for r in record.results if r.status in ('ok', 'skipped') and r.message %}<p class="but">{{ r.message }}</p>{% endfor %}
-</section><aside>
-<h2>Picture</h2>
-{% if record.kind == 'image' %}<a href="{{ url_for('original', media_id=record.id) }}"><img src="{{ url_for('original', media_id=record.id) }}" alt="Submitted picture"></a>{% else %}<p>Video. Keyframes are below.</p>{% endif %}
-{% if matches %}<h2>Matches in your vault</h2><ul>{% for m in matches %}<li><a href="{{ url_for('item', media_id=m.id) }}">{{ m.name }}</a><br>{{ m.how }}</li>{% endfor %}</ul>{% endif %}
-<h2>Search the web</h2>
-{% if links %}<p>Opening one sends the media address to that site.</p><ul>{% for name, url in links %}<li><a href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ name }}</a></li>{% endfor %}</ul>
-{% else %}<p>No public address was given, so upload the file by hand. That shares it with the site.</p><ul>{% for name, url in uploads %}<li><a href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ name }}</a></li>{% endfor %}</ul>{% endif %}
-{% if file_map or claim_map %}<h2>Maps</h2><ul>{% if file_map %}<li><a href="{{ file_map }}" target="_blank" rel="noopener noreferrer">Place stored in the file</a></li>{% endif %}{% if claim_map %}<li><a href="{{ claim_map }}" target="_blank" rel="noopener noreferrer">Claimed place</a></li>{% endif %}</ul>{% endif %}
-<h2>Save a report</h2>
-<form class="row" method="post" action="{{ url_for('download', media_id=record.id, fmt='html') }}"><button>HTML</button></form>
-<form class="row" method="post" action="{{ url_for('download', media_id=record.id, fmt='json') }}"><button class="quiet">JSON</button></form>
-</aside></div>
-{% if pictures %}<h2>Working pictures</h2>
-<p class="lead">ELA and noise views are for your eye only. They are often wrong on social media copies, so they never raise a finding.</p>
-<div class="pictures">{% for name in pictures %}<figure><a href="{{ url_for('picture', media_id=record.id, name=name) }}"><img loading="lazy" src="{{ url_for('picture', media_id=record.id, name=name) }}" alt=""></a><figcaption>{{ {'ela.png':'Error levels (ELA)','noise.png':'Noise map','marked.png':'Marked areas','thumbnail.png':'Hidden thumbnail'}.get(name, name) }}</figcaption></figure>{% endfor %}</div>{% endif %}
-<details><summary>File facts</summary><div class="scroll"><table><tr><th>SHA-256</th><td><code>{{ record.sha256 }}</code></td></tr><tr><th>MD5</th><td><code>{{ record.md5 }}</code></td></tr><tr><th>Size</th><td>{{ '{:,}'.format(record.size) }} bytes</td></tr>
-{% for r in record.results %}{% for key, value in r.facts.items() if value and key != 'matches' %}<tr><th>{{ key|replace('_',' ') }}</th><td>{{ value }}</td></tr>{% endfor %}{% endfor %}</table></div></details>
-<details><summary>Chain of custody</summary><div class="scroll"><table>{% for row in trail %}<tr><td class="num">{{ row.at }}</td><td>{{ row.action }}</td><td><code>{{ row.hash }}</code></td></tr>{% endfor %}</table></div></details>
+{{ problem(error) }}
+<p><a href="{{ url_for('index') }}">Back to all checked media</a></p>
+<div class="top">
+<a class="shot" href="{{ url_for('original', media_id=record.id) if record.kind == 'image' else '#pictures' }}"><img src="{{ url_for('thumb', media_id=record.id) }}" alt="{{ 'The picture you checked. Open full size.' if record.kind == 'image' else 'First frame of the video. Go to key frames.' }}"></a>
+<div><h1>{{ record.name }}</h1><p class="hint">Case: {{ record.case_name }}. Added {{ record.added_at[:16]|replace('T',' ') }} UTC.</p>
+<div class="verdict {{ level }}">{{ icon(level) }}<div><p class="says">{{ sentence }}</p><p>{{ advice }}</p></div></div></div></div>
+
+<section aria-labelledby="against"><h2 id="against">The claim against the evidence</h2>
+<table class="against"><thead><tr><th scope="col">Topic</th><th scope="col">The source says</th><th scope="col">The evidence says</th><th scope="col">Result</th></tr></thead><tbody>
+{% for row in rows %}<tr><th scope="row">{{ row.topic }}</th><td data-label="The source says">{{ row.claimed }}</td><td data-label="The evidence says">{{ row.found }}</td><td data-label="Result"><span class="mark {{ row.level or 'none' }}">{{ icon(row.level) }}{{ row.status }}</span></td></tr>{% endfor %}</tbody></table>
+<p class="hint">“Fits” means no clash was found. It does not mean the claim is true.</p>
+{% if record.claim.note %}<p>Your note: {{ record.claim.note }}</p>{% endif %}</section>
+
+<section aria-labelledby="online"><h2 id="online">When was it first online?</h2>
+<ol class="steps"><li>Search for the picture. Sort by oldest if the site allows it.
+<p class="hint">{% if links %}Opening one sends the picture's web address to that site.{% else %}You upload the picture there yourself. That shares it with the site.{% endif %}</p>
+<ul class="chips">{% for name, url in links or uploads %}<li><a href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ name }}<span class="sr"> (opens a new tab)</span></a></li>{% endfor %}</ul></li>
+<li>Paste the address of the oldest page below. MediaTrace looks for the picture on it, then finds the earliest date it can prove.</li></ol>
+<form class="panel ask" method="post" action="{{ url_for('web_check', media_id=record.id) }}" data-busy="Checking…" data-wait="Reading the page and asking archive.org. This can take a minute."><div class="field"><label for="page">Web page with the picture</label><input id="page" type="url" name="page" required aria-describedby="page-hint"{{ bad(error, 'page') }}><p class="hint" id="page-hint">News stories, blogs, YouTube, X, TikTok and Instagram posts. Contacts that site and archive.org.</p></div><label class="tick"><input type="checkbox" name="seen"> I opened this page and it shows the same picture</label><p class="hint">Tick this only for posts that MediaTrace cannot look into, such as X.</p><div class="submit"><button>Check this page</button><p class="busy" role="status"></p></div></form>
+{% if can_search %}<form method="post" action="{{ url_for('web_search', media_id=record.id) }}" data-busy="Searching…" data-wait="Checking every page that Google finds. This can take some minutes."><div class="submit"><button class="quiet">Send picture to Google Vision and check what it finds</button><p class="busy" role="status"></p></div></form>{% endif %}
+{% if web %}<ul class="seen">{% for w in web %}<li>{% if w.picture %}<img src="{{ url_for('picture', media_id=record.id, name=w.picture) }}" alt="Picture found on that page" loading="lazy">{% endif %}<div><h3>{{ icon(w.finding.level) }}<span>{{ w.finding.title }}</span></h3><p><a href="{{ w.url }}" target="_blank" rel="noopener noreferrer">{{ w.title }}<span class="sr"> (opens a new tab)</span></a></p>
+{% if w.dates %}<ul>{% for day, basis, proof in w.dates %}<li><a href="{{ proof }}" target="_blank" rel="noopener noreferrer">{{ day }}<span class="sr"> (opens a new tab)</span></a>: {{ basis }}</li>{% endfor %}</ul>{% endif %}<p class="hint">{{ w.finding.caveat }} {{ w.message }}</p></div></li>{% endfor %}</ul>{% endif %}</section>
+
+{% if compared %}<section aria-labelledby="beside"><h2 id="beside">Side by side with your earlier media</h2>
+{% set old = compared[0] %}<div class="beside">
+<figure><img src="{{ url_for('thumb', media_id=record.id) }}" alt="This item"><figcaption><strong>This item</strong><dl>{% for k, v in own_story %}<div><dt>{{ k }}</dt><dd>{{ v }}</dd></div>{% endfor %}</dl></figcaption></figure>
+<figure><a href="{{ url_for('item', media_id=old.record.id) }}"><img src="{{ url_for('thumb', media_id=old.record.id) }}" alt="Earlier item: {{ old.record.name }}" loading="lazy"></a><figcaption><strong><a href="{{ url_for('item', media_id=old.record.id) }}">{{ old.record.name }}</a></strong><dl>{% for k, v in old.story %}<div><dt>{{ k }}</dt><dd>{{ v }}</dd></div>{% endfor %}</dl></figcaption></figure>
+<p class="hint">Why it matched: {{ old.how }}.</p></div>
+{% if compared|length > 1 %}<details><summary>Other matches ({{ compared|length - 1 }})</summary><ul class="more">{% for m in compared[1:] %}<li><a href="{{ url_for('item', media_id=m.record.id) }}"><img src="{{ url_for('thumb', media_id=m.record.id) }}" alt="" loading="lazy"><span>{{ m.record.name }}<span class="hint">{{ m.how }}</span></span></a></li>{% endfor %}</ul></details>{% endif %}</section>{% endif %}
+
+<div class="columns"><section aria-labelledby="findings"><h2 id="findings">Findings</h2>
+{% for level in ('contradiction','warning') %}{% for f in strong if f.level == level %}{{ finding(f) }}{% endfor %}{% endfor %}
+{% for r in record.results if r.status == 'error' %}<article class="finding warning"><h3>{{ icon('warning') }}<span>Check not run: {{ r.analyzer }}</span></h3><p>{{ r.message }}</p></article>{% endfor %}
+{% if not strong %}<p>No conflict and nothing suspicious found. The notes below still help you judge.</p>{% endif %}
+{% if weak %}<details{{ ' open' if not strong }}><summary>Notes and context ({{ weak|length }})</summary>{% for level in ('notice','info') %}{% for f in weak if f.level == level %}{{ finding(f) }}{% endfor %}{% endfor %}</details>{% endif %}
+{% for r in record.results if r.status in ('ok', 'skipped') and r.message and r.analyzer != 'web check' %}<p class="hint">{{ r.message }}</p>{% endfor %}
+</section>
+<aside aria-labelledby="next"><h2 id="next">What to do next</h2>
+{% if file_map or claim_map %}<h3>Compare with the map</h3><ul class="links">{% if claim_map %}<li><a href="{{ claim_map }}" target="_blank" rel="noopener noreferrer">Claimed place<span class="sr"> (opens a new tab)</span></a></li>{% endif %}{% if file_map %}<li><a href="{{ file_map }}" target="_blank" rel="noopener noreferrer">Place stored in the file<span class="sr"> (opens a new tab)</span></a></li>{% endif %}</ul>{% endif %}
+<h3>Keep a record</h3>
+<div class="buttons"><form method="post" action="{{ url_for('download', media_id=record.id, fmt='html') }}"><button>Save report</button></form>
+<form method="post" action="{{ url_for('download', media_id=record.id, fmt='json') }}"><button class="quiet">Save data (JSON)</button></form></div>
+<h3>Hand it to someone else</h3><p class="hint">A signed zip with the file, the report and an outside time stamp. Only a hash goes to SSL.com, never the picture.</p><form method="post" action="{{ url_for('signed_pack', media_id=record.id) }}"><button class="quiet">Save signed pack</button></form></aside></div>
+
+{% if pictures %}<section aria-labelledby="pictures"><h2 id="pictures">{{ 'Key frames' if record.kind == 'video' else 'Working pictures' }}</h2>
+{% set about = {'marked.png':('Marked areas','Look closely at the marked spots.'),'thumbnail.png':('Hidden preview','Saved inside the file. It should show the same picture.'),'ela.png':('Error levels (ELA)','For your eye only. Edges look bright in every photo, so it never raises a finding.'),'noise.png':('Noise map','For your eye only. A patch with a different grain can be worth a look.')} %}
+<ul class="pictures">{% for name in pictures if name in ('marked.png','thumbnail.png') %}{{ shot(name, about) }}{% endfor %}{% for name in pictures if name not in ('marked.png','thumbnail.png') and not name.startswith('web_') %}{{ shot(name, about) }}{% endfor %}</ul></section>{% endif %}
+
+<details><summary>File facts</summary><table class="facts">{% for label, value in facts %}<tr><th scope="row">{{ label }}</th><td>{{ value }}</td></tr>{% endfor %}<tr><th scope="row">File size</th><td>{{ '{:,}'.format(record.size) }} bytes</td></tr><tr><th scope="row">SHA-256</th><td><code>{{ record.sha256 }}</code></td></tr><tr><th scope="row">MD5</th><td><code>{{ record.md5 }}</code></td></tr></table></details>
+<details><summary>Chain of custody</summary><div class="scroll" tabindex="0" role="region" aria-label="Chain of custody"><table><thead><tr><th scope="col">Time (UTC)</th><th scope="col">What happened</th><th scope="col">Log hash</th></tr></thead><tbody>{% for row in trail %}<tr><td class="num">{{ row.at[:19]|replace('T',' ') }}</td><td>{{ actions.get(row.action, row.action) }}</td><td><code>{{ row.hash }}</code></td></tr>{% endfor %}</tbody></table></div></details>
 {% endblock %}
+{% macro shot(name, about) %}{% set text = about.get(name, ('Frame ' ~ name[6:9]|int, '') if name.startswith('frame_') else (name, '')) %}<li><figure><a href="{{ url_for('picture', media_id=record.id, name=name) }}"><img loading="lazy" src="{{ url_for('picture', media_id=record.id, name=name) }}" alt="{{ text[0] }}. Open full size."></a><figcaption><strong>{{ text[0] }}</strong>{% if text[1] %}<span class="hint">{{ text[1] }}</span>{% endif %}</figcaption></figure></li>{% endmacro %}

@@ -1,21 +1,20 @@
-{% extends "base.html" %}
-{% block title %}Sun and shadow - MediaTrace{% endblock %}
+{% extends "base.html" %}{% from "_parts.html" import problem, bad, when_fields %}
+{% block title %}{{ 'Error: ' if error }}Sun and shadow - MediaTrace{% endblock %}
 {% block main %}
 <h1>What time does the shadow say?</h1>
-<p class="lead">Measure an upright object and its shadow in any unit. The ground must be level, and both must be measured free of camera tilt.</p>
-{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-<form class="intake" method="post"><fieldset><legend>Place and day</legend><div class="grid">
-<label>Date<input type="date" name="date" required value="{{ form.date }}"></label>
-<label>Local time (optional)<input type="time" name="time" value="{{ form.time }}"></label>
-<label>Hours from UTC<input name="utc_offset" inputmode="decimal" value="{{ form.utc_offset }}" placeholder="5.5"></label>
-<label>Latitude<input name="lat" inputmode="decimal" required value="{{ form.lat }}"></label>
-<label>Longitude<input name="lon" inputmode="decimal" required value="{{ form.lon }}"></label></div></fieldset>
-<fieldset><legend>Shadow</legend><div class="grid"><label>Object height<input name="height" inputmode="decimal" value="{{ form.height }}"></label>
-<label>Shadow length<input name="shadow" inputmode="decimal" value="{{ form.shadow }}"></label></div></fieldset><button>Work it out</button></form>
-{% if answer %}<div class="verdict info">
-{% if answer.guessed_zone %}<p>No UTC offset given. Guessed {{ answer.guessed_zone }} from the longitude. Real clocks can differ by hours.</p>{% endif %}
-{% if answer.now %}<p>At that time the sun is {{ '%.1f'|format(answer.now[0]) }}° high, bearing {{ '%.0f'|format(answer.now[1]) }}°.{% if answer.now[0] > 0 %} Shadows point to {{ '%.0f'|format((answer.now[1] + 180) % 360) }}°.{% endif %}</p>{% endif %}
-{% if answer.elevation is defined %}<p>The shadow means the sun was {{ '%.1f'|format(answer.elevation) }}° high.
-{% if answer.windows %}Possible local times: {% for a, b in answer.windows %}{{ a }} to {{ b }}{{ ', or ' if not loop.last }}{% endfor %}.{% else %}The sun never stood at that height there on that day. The date, the place or the measurement is wrong.{% endif %}</p>{% endif %}
-<p>That day the sun moves between {{ '%.1f'|format(answer.range[0]) }}° and {{ '%.1f'|format(answer.range[1]) }}°.</p></div>{% endif %}
+<p class="lead">Give a day and a place. Add an upright object and its shadow to find the time.</p>
+{{ problem(error) }}
+{% if answer %}<div class="verdict info" role="status" id="answer" tabindex="-1"><div>
+{% if answer.elevation is defined %}{% if answer.windows %}<p class="says">{% for a, b in answer.windows %}{{ a }} to {{ b }}{{ ', or ' if not loop.last }}{% endfor %}</p><p>Possible local times. The shadow means the sun was {{ '%.1f'|format(answer.elevation) }}° high.</p>
+{% else %}<p class="says">No time that day fits this shadow</p><p>It needs a sun {{ '%.1f'|format(answer.elevation) }}° high. The sun never stood at that height there on that day. The date, the place or the measurement is wrong.</p>{% endif %}{% endif %}
+{% if answer.now %}<p{{ ' class=says' if answer.elevation is not defined }}>At the time you gave, the sun is {{ '%.1f'|format(answer.now[0]) }}° high, bearing {{ '%.0f'|format(answer.now[1]) }}°.{% if answer.now[0] > 0 %} Shadows point to {{ '%.0f'|format((answer.now[1] + 180) % 360) }}°.{% else %} It is below the horizon.{% endif %}</p>{% endif %}
+<p>That day the sun moves between {{ '%.1f'|format(answer.range[0]) }}° and {{ '%.1f'|format(answer.range[1]) }}°.</p>
+{% if answer.guessed_zone %}<p>No time zone given. Guessed {{ answer.guessed_zone }} from the longitude. Real clocks can differ by hours.</p>{% endif %}</div></div>{% endif %}
+<form class="check" method="post">
+<section class="panel" aria-labelledby="day-title"><h2 id="day-title">Day and place</h2>{{ when_fields(form, error, True) }}</section>
+<section class="panel" aria-labelledby="shadow-title"><h2 id="shadow-title">Shadow</h2>
+<p class="hint" id="shadow-hint">Use any unit, the same for both. The ground must be level. A tilted camera gives a wrong answer.</p>
+<div class="pair"><div class="field"><label for="height">Object height</label><input id="height" name="height" inputmode="decimal" value="{{ form.height }}" aria-describedby="shadow-hint"{{ bad(error, 'height') }}></div>
+<div class="field"><label for="shadow">Shadow length</label><input id="shadow" name="shadow" inputmode="decimal" value="{{ form.shadow }}" aria-describedby="shadow-hint"></div></div></section>
+<div class="submit"><button>Find the time</button></div></form>
 {% endblock %}

@@ -1,0 +1,19 @@
+{# Shapes differ as well as colours, so status never depends on colour alone. #}
+{% macro icon(level) %}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+{%- if level == 'contradiction' %}<path fill="currentColor" d="M8 2h8l6 6v8l-6 6H8l-6-6V8z"/><path stroke="var(--surface)" stroke-width="2.4" stroke-linecap="round" d="m8.5 8.5 7 7m0-7-7 7"/>
+{%- elif level == 'warning' %}<path fill="currentColor" d="M12 2 23 21.5H1z"/><path stroke="var(--surface)" stroke-width="2.4" stroke-linecap="round" d="M12 9v5.5m0 3.5v.1"/>
+{%- elif level == 'notice' %}<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M12 11v5.5M12 7.5v.1"/>
+{%- elif level == 'info' %}<path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M5 9.5h14M5 14.5h14"/>
+{%- else %}<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 3"/>{% endif %}</svg>{% endmacro %}
+
+{% macro problem(error, retry='') %}{% if error %}<div class="problem" role="alert" tabindex="-1" id="problem"><h2>{{ icon('contradiction') }} This needs a fix</h2>
+<p>{% if error.field %}<a href="#{{ error.field }}">{{ error }}</a>{% else %}{{ error }}{% endif %}</p>{% if retry %}<p>{{ retry }}</p>{% endif %}</div>{% endif %}{% endmacro %}
+
+{% macro bad(error, name) %}{% if error and error.field == name %} aria-invalid="true" aria-errormessage="problem"{% endif %}{% endmacro %}
+
+{% macro when_fields(form, error, need=False) %}<div class="pair">
+<div class="field"><label for="date">Date</label><input id="date" type="date" name="date" value="{{ form.date }}"{{ bad(error, 'date') }}{{ ' required' if need }}></div>
+<div class="field"><label for="time">Local time</label><input id="time" type="time" name="time" value="{{ form.time }}"{{ bad(error, 'time') }}></div></div>
+<div class="field"><label for="utc_offset">Time zone of that place</label><select id="utc_offset" name="utc_offset"{{ bad(error, 'utc_offset') }}><option value="">Not sure</option>
+{% for value, label in utc_offsets %}<option value="{{ value }}"{{ ' selected' if form.utc_offset == value }}>{{ label }}</option>{% endfor %}</select><p class="hint">Cities show winter time. Add one hour for summer time.</p></div>
+<div class="field"><label for="place">Place</label><input id="place" name="place" value="{{ form.place }}" autocomplete="off" aria-describedby="place-hint"{{ bad(error, 'place') }}{{ ' required' if need }}><p class="hint" id="place-hint">Paste coordinates such as 28.6139, 77.2090, or a full map link.</p></div>{% endmacro %}
