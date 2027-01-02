@@ -113,3 +113,62 @@ def check_sun(claim: Claim) -> list[Finding]:
         return [Finding("contradiction", "Picture shows night, but the sun was up there", detail, caveat)]
     tip = " Shadows should point to about {:.0f}°.".format((azimuth + 180) % 360) if exact and highest > 0 else ""
     return [Finding("info", "Sun position for the claim", detail + tip, "Compare this with light and shadows in the picture.")]
+
+
+def check_sightings(claim: Claim, sightings: Iterable[Sighting]) -> list[Finding]:
+    found = []
+    for seen in sightings:
+        label = f"{seen.name}, {seen.how}, added {seen.added_at[:10]}"
+        problems = _sighting_conflicts(claim, seen)
+        if seen.kind == "lookalike":
+            found.append(Finding("info", "Similar-looking item in your vault", label,
+                                 "CLIP compares meaning. Two different beaches can look alike to it. This is not evidence."))
+            continue
+        if seen.kind == "scene":
+            found.append(Finding("notice", "Looks related to an item you already have", label,
+                                 "Same place, same object or a crop. Compare by eye."))
+            continue
+        if problems and not seen.same_content:
+            found.append(Finding("warning", "Looks like media filed with a different story", f"{label}. {' '.join(problems)}",
+                                 "Could be an edited copy, a shared clip, or another shot from the same spot. Compare by eye."))
+        elif problems:
+            found.append(Finding("contradiction", "Same media already filed with a different story", f"{label}. {' '.join(problems)}",
+                                 "One of the two claims is wrong. It may be the earlier one."))
+        else:
+            found.append(Finding("notice", "You already have this media" if seen.same_content else "Looks like media you already have",
+                                 f"{label}. The two claims do not conflict."))
+    return found
+
+
+def _sighting_conflicts(claim: Claim, seen: Sighting) -> list[str]:
+    problems = []
+    if claim.when and seen.claimed and abs(claim.when - seen.claimed) > timedelta(hours=36):
+        problems.append(f"Dates differ: {claim.when:%Y-%m-%d} now, {seen.claimed:%Y-%m-%d} before.")
+    elif claim.when and claim.when.astimezone(timezone.utc).date() > _added_day(seen) + timedelta(days=1):
+        problems.append(f"It was filed on {seen.added_at[:10]}, before the claimed event.")
+    if claim.when and seen.taken:
+        gap, beyond = _gap(claim, seen.taken)
+        if beyond and gap > timedelta(0):
+            problems.append(f"That copy holds a camera time of {seen.taken:%Y-%m-%d}, before the claimed date.")
+    if claim.lat is not None and seen.lat is not None:
+        gap = distance_km((claim.lat, claim.lon), (seen.lat, seen.lon))
+        if gap > FAR_KM:
+            problems.append(f"Places are {gap:,.0f} km apart.")
+    return problems
+
+
+def _added_day(seen: Sighting) -> date:
+    return datetime.fromisoformat(seen.added_at).date()
+
+
+def analyze(claim: Claim, facts: dict, ai_labelled: bool, sightings: Iterable[Sighting]) -> Result:
+    findings = [*check_time(claim, facts), *check_place(claim, facts), *check_sun(claim), *check_sightings(claim, sightings)]
+    if claim.when and claim.when > datetime.now(timezone.utc) + timedelta(days=1):
+        findings.append(Finding("warning", "Claimed date is in the future", f"{claim.when:%Y-%m-%d}", "Check for a typing error."))
+    if ai_labelled and (claim.when or claim.lat is not None):
+        findings.append(Finding("contradiction", "Claimed as a real event, labelled as AI-made",
+                                "A date or place was claimed, but the file carries an AI label.",
+                                "The label can be forged."))
+    if not findings:
+        findings.append(Finding("info", "Nothing to cross-check yet", "Add a claimed date and place to run these checks.", ""))
+    return Result("claim check", findings=tuple(findings))
