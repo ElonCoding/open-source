@@ -1,0 +1,62 @@
+"""Pixel forensics. Every signal here has innocent causes, and the wording says so."""
+
+import io
+from typing import Any
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from mediatrace.models import Evidence, Finding, Result
+
+BLOCK = 16
+GHOST_STEP = 4
+GHOST_QUALITIES = range(40, 97, GHOST_STEP)
+GHOST_DIP = 1.35          # how much lower a block's error must be than at neighbouring qualities
+GHOST_AREA = (0.01, 0.55)  # share of blocks that counts as "local"
+GHOST_MIN_BLOCKS = 12
+GHOST_MIN_FILL = 0.5      # solid patch, not scattered noise
+MAX_SIDE = 4096
+CLONE_SIDE = 1400
+CLONE_RATIO = 0.55
+CLONE_MIN_INLIERS = 14
+CLONE_MIN_SHIFT = 0.04    # of the longer side
+PREVIEW_SIDE = 1400
+
+# ITU-T T.81 Annex K luminance table, used by libjpeg and most software.
+STANDARD_LUMA = np.array([
+    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56,
+    14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92,
+    49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99])
+
+
+def standard_quality(table: list[int]) -> tuple[int, bool]:
+    """Return (closest libjpeg quality, exact match?)."""
+    given = np.sort(np.asarray(table))  # order-independent: zigzag or not
+    best = (0, float("inf"))
+    for quality in range(1, 101):
+        scale = 5000 // quality if quality < 50 else 200 - 2 * quality
+        expected = np.sort(np.clip((STANDARD_LUMA * scale + 50) // 100, 1, 255))
+        error = float(np.abs(expected - given).sum())
+        if error < best[1]:
+            best = (quality, error)
+    return best[0], best[1] == 0
+
+
+def recompress(rgb: np.ndarray, quality: int) -> np.ndarray:
+    buffer = io.BytesIO()
+    Image.fromarray(rgb).save(buffer, "JPEG", quality=quality, subsampling=0)
+    return np.asarray(Image.open(buffer).convert("RGB"))
+
+
+def block_mean(values: np.ndarray, block: int = BLOCK) -> np.ndarray:
+    height, width = (side // block * block for side in values.shape[:2])
+    return values[:height, :width].reshape(height // block, block, width // block, block).mean(axis=(1, 3))
+
+
+def centre_crop(rgb: np.ndarray) -> np.ndarray:
+    """Limit work without resampling (which would erase JPEG traces). Keeps the 16 px grid."""
+    def span(side: int) -> slice:
+        start = max(0, (side - MAX_SIDE) // 2) // BLOCK * BLOCK
+        return slice(start, start + MAX_SIDE)
+    return rgb[span(rgb.shape[0]), span(rgb.shape[1])]
