@@ -69,3 +69,12 @@ def trailing_data(data: bytes) -> bytes:
     else:
         return b""
     return data[ends[0]:] if ends else b""
+
+
+def has_c2pa(data: bytes) -> bool:
+    """Detect an embedded C2PA manifest store. Does NOT validate signatures."""
+    if data.startswith(JPEG_MAGIC):
+        return any(marker == 0xEB and b"c2pa" in data[a:b] for marker, a, b in jpeg_segments(data))
+    if data.startswith(PNG_MAGIC):
+        return any(kind == b"caBX" for kind, _, _ in png_chunks(data))
+    return b"jumb" in data and b"c2pa" in data
