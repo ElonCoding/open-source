@@ -198,6 +198,57 @@ class Vault:
             rows = [dict(row) for row in db.execute("SELECT * FROM audit ORDER BY seq")]
         return [row for row in rows if media_id is None or json.loads(row["detail"]).get("media") == media_id]
 
+    def verify(self, expect_hash: str = "") -> list[str]:
+        """Return every integrity problem found. Empty list = all good."""
+        with self._connect() as db:
+            db.execute("BEGIN")  # one snapshot, so a running analysis cannot look like tampering
+            entries = [dict(row) for row in db.execute("SELECT * FROM audit ORDER BY seq")]
+            stored = db.execute("SELECT * FROM media").fetchall()
+        problems = _chain_problems(entries)
+        if expect_hash and expect_hash.strip().lower() not in {row["hash"] for row in entries}:
+            problems.append("The hash you saved is not in this log. Entries were removed or the log was rebuilt.")
+        analysed: dict[str, dict] = {}
+        for row in entries:
+            if row["action"] != "analysis":
+                continue
+            detail = json.loads(row["detail"])
+            if detail["media"] in analysed:
+                problems.append(f"Log entry {row['seq']} is a second analysis of one item. MediaTrace never writes that.")
+            else:
+                analysed[detail["media"]] = detail
+        for row in stored:
+            problems += self._record_problems(row, analysed.get(row["id"]))
+        missing = analysed.keys() - {row["id"] for row in stored}
+        return problems + [f"Analysed item missing from the database: {key}" for key in sorted(missing)]
+
+    def _record_problems(self, row: sqlite3.Row, logged: dict[str, Any] | None) -> list[str]:
+        name, problems = row["name"], []
+        path = self.evidence_dir / f"{row['sha256']}.{row['fmt']}"
+        if not path.exists():
+            problems.append(f"Evidence file missing: {name}")
+        elif hash_file(path)[0] != row["sha256"]:
+            problems.append(f"Evidence file changed: {name}")
+        if logged is None:
+            return [*problems, f"Record is not in the log: {name}"]
+        if "record_sha256" in logged:
+            intact = record_hash(tuple(row)) == logged["record_sha256"]
+        else:  # items checked before full-record hashing was added
+            intact = hashlib.sha256(row["results"].encode()).hexdigest() == logged.get("results_sha256")
+        if not intact:
+            problems.append(f"Stored record changed: {name}")
+        for artifact, digest in logged.get("artifacts", {}).items():
+            file = self.artifact_path(row["id"], artifact)
+            if file is None or hash_file(file)[0] != digest:
+                problems.append(f"Working picture changed or missing: {name}, {artifact}")
+        return problems
+
+    def artifact_path(self, media_id: str, name: str) -> Path | None:
+        """Only names MediaTrace itself writes: a doctored vault must not expose other files."""
+        if not MEDIA_ID.fullmatch(media_id) or not ARTIFACT.fullmatch(name):
+            return None
+        path = self.artifact_dir / media_id / name
+        return path if path.is_file() else None
+
 
 def _insert_embeddings(db: sqlite3.Connection, media_id: str, vectors: dict[str, np.ndarray]) -> None:
     db.executemany("INSERT OR REPLACE INTO embeddings VALUES (?,?,?)",
@@ -212,6 +263,16 @@ def _append_log(db: sqlite3.Connection, action: str, detail: dict[str, Any]) -> 
     digest = entry_hash(seq, at, action, text, previous)
     db.execute("INSERT INTO audit VALUES (?,?,?,?,?,?)", (seq, at, action, text, previous, digest))
     return digest
+
+
+def _chain_problems(entries: list[dict[str, Any]]) -> list[str]:
+    previous = GENESIS
+    for seq, row in enumerate(entries, start=1):
+        expected = entry_hash(row["seq"], row["at"], row["action"], row["detail"], row["previous"])
+        if row["seq"] != seq or row["previous"] != previous or row["hash"] != expected:
+            return [f"Log entry {row['seq']} was changed, removed or reordered."]
+        previous = row["hash"]
+    return []
 
 
 def _overall(found: list[Match], new_frames: int, old_frames: int) -> Match:
