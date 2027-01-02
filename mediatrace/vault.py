@@ -164,6 +164,28 @@ class Vault:
             rows = db.execute("SELECT * FROM media ORDER BY added_at DESC, rowid DESC LIMIT ?", (limit,)).fetchall()
         return [_record(row) for row in rows]
 
+    # --- matching -------------------------------------------------------
+    def exact_matches(self, prints: list[Fingerprint], sha256: str) -> dict[str, Match]:
+        """Earlier items found by file hash, picture hash or shared points."""
+        with self._connect() as db:
+            same = {row["id"] for row in db.execute("SELECT id FROM media WHERE sha256 = ?", (sha256,))}
+            stored = db.execute("SELECT * FROM fingerprints ORDER BY rowid DESC").fetchall() if prints else []
+            hits: dict[str, list[Match]] = {}
+            totals: dict[str, int] = {}
+            for index, row in enumerate(stored):
+                key = row["media_id"]
+                totals[key] = totals.get(key, 0) + 1
+                if key not in same and (match := _best_match(prints, row, index < POINT_MATCH_LIMIT)):
+                    hits.setdefault(key, []).append(match)
+            matches = {key: Match("identical", "identical file") for key in same}
+            return matches | {key: _overall(found, len(prints), totals[key]) for key, found in hits.items()}
+
+    def sightings(self, matches: dict[str, Match]) -> list[Sighting]:
+        with self._connect() as db:
+            rows = [db.execute("SELECT * FROM media WHERE id = ?", (key,)).fetchone() for key in matches]
+        records = sorted((_record(row) for row in rows if row), key=lambda r: r.added_at)
+        return [_sighting(record, matches[record.id]) for record in records]
+
 
     # --- audit log ------------------------------------------------------
     def log(self, action: str, detail: dict[str, Any]) -> str:
@@ -192,5 +214,31 @@ def _append_log(db: sqlite3.Connection, action: str, detail: dict[str, Any]) -> 
     return digest
 
 
+def _overall(found: list[Match], new_frames: int, old_frames: int) -> Match:
+    """Judge a whole item, not one frame: a shared intro does not make two videos the same."""
+    best = min(found, key=lambda match: RANK.index(match.kind))
+    frames = max(new_frames, old_frames)
+    if best.kind != "copy" or frames == 1:
+        return best
+    copies = sum(match.kind == "copy" for match in found)
+    if min(new_frames, old_frames) > 1 and copies >= VIDEO_COPY_SHARE * frames:
+        return Match("copy", f"same video ({copies} of {frames} keyframes match)")
+    return Match("similar", f"shares {copies} of {frames} keyframes")
+
+
 def _record(row: sqlite3.Row) -> Record:
     return Record(**{**dict(row), "claim": json.loads(row["claim"]), "results": json.loads(row["results"])})
+
+
+def _sighting(record: Record, match: Match) -> Sighting:
+    facts = {key: value for result in record.results for key, value in result["facts"].items()}
+    when, taken = (datetime.fromisoformat(text) if text else None for text in (record.claim["when"], facts.get("taken_time")))
+    return Sighting(record.id, record.name, match.kind, match.text, record.added_at, when,
+                    record.claim["lat"], record.claim["lon"], taken)
+
+
+def _best_match(prints: list[Fingerprint], row: sqlite3.Row, use_points: bool) -> Match | None:
+    points, descriptors = (row["points"], row["descriptors"]) if use_points else (b"", b"")
+    stored = Fingerprint(int(row["phash"], 16), int(row["mirror"], 16), points, descriptors, row["thumb"])
+    found = [match for item in prints if (match := fingerprint.compare(item, stored))]
+    return min(found, key=lambda match: RANK.index(match.kind), default=None)
