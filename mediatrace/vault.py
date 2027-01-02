@@ -1,0 +1,196 @@
+"""Local case store: SQLite records, hashed evidence copies and a tamper-evident log."""
+
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import sqlite3
+import threading
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from mediatrace import fingerprint
+from mediatrace.contradictions import Sighting
+from mediatrace.fingerprint import RANK, Fingerprint, Match
+from mediatrace.intake import IMAGE_FORMATS, hash_file, identify
+from mediatrace.metadata import clean
+from mediatrace.models import Claim, Evidence, MediaTraceError, Result, now_iso
+
+log = logging.getLogger(__name__)
+
+GENESIS = "0" * 64
+ORIGINAL = "original"     # picture name for an image item; video items use frame file names
+VECTOR_BYTES = 512 * 2    # 512 half-precision numbers
+EMBEDDING_LIMIT = 20_000  # newest pictures that CLIP searches
+SHA256 = re.compile(r"[0-9a-f]{64}")
+MEDIA_ID = re.compile(r"[0-9a-f]{32}")
+ARTIFACT = re.compile(r"(ela|noise|marked|thumbnail)\.png|frame_\d{3}\.jpg")
+VIDEO_COPY_SHARE = 0.6  # of the longer video's keyframes
+POINT_MATCH_LIMIT = 2000  # newest fingerprints that get the slower crop search
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS media (
+  id TEXT PRIMARY KEY, case_name TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, fmt TEXT NOT NULL,
+  size INTEGER NOT NULL, sha256 TEXT NOT NULL, md5 TEXT NOT NULL, added_at TEXT NOT NULL,
+  claim TEXT NOT NULL, results TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS fingerprints (
+  media_id TEXT NOT NULL REFERENCES media(id), phash TEXT NOT NULL, mirror TEXT NOT NULL,
+  points BLOB NOT NULL, descriptors BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS embeddings (
+  media_id TEXT NOT NULL REFERENCES media(id), picture TEXT NOT NULL, vectors BLOB NOT NULL,
+  PRIMARY KEY (media_id, picture));
+CREATE TABLE IF NOT EXISTS audit (
+  seq INTEGER PRIMARY KEY, at TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL,
+  previous TEXT NOT NULL, hash TEXT NOT NULL);
+"""
+
+
+@dataclass(frozen=True)
+class Record:
+    id: str
+    case_name: str
+    name: str
+    kind: str
+    fmt: str
+    size: int
+    sha256: str
+    md5: str
+    added_at: str
+    claim: dict[str, Any]
+    results: list[dict[str, Any]]
+
+    @property
+    def findings(self) -> list[dict[str, Any]]:
+        return [finding for result in self.results for finding in result["findings"]]
+
+    @property
+    def picture_names(self) -> list[str]:
+        if self.kind == "image":
+            return [ORIGINAL]
+        return [name for result in self.results for name in result["artifacts"] if name.startswith("frame_")]
+
+    def count(self, level: str) -> int:
+        return sum(finding["level"] == level for finding in self.findings)
+
+
+def entry_hash(seq: int, at: str, action: str, detail: str, previous: str) -> str:
+    return hashlib.sha256(json.dumps([seq, at, action, detail, previous]).encode()).hexdigest()
+
+
+def record_hash(values: tuple) -> str:
+    """Covers every column, so a claim or file name cannot be changed unnoticed."""
+    return hashlib.sha256(json.dumps(values).encode()).hexdigest()
+
+
+def default_home() -> Path:
+    return Path(os.environ.get("MEDIATRACE_HOME", "mediatrace_data")).resolve()
+
+
+class Vault:
+    def __init__(self, home: Path | None = None) -> None:
+        self.home = home or default_home()
+        self.match_lock = threading.Lock()
+        self.evidence_dir = self.home / "evidence"
+        self.artifact_dir = self.home / "artifacts"
+        for folder in (self.evidence_dir, self.artifact_dir):
+            folder.mkdir(parents=True, exist_ok=True)
+        with self._connect() as db:
+            db.executescript(SCHEMA)
+            if "thumb" not in {row["name"] for row in db.execute("PRAGMA table_info(fingerprints)")}:
+                db.execute("ALTER TABLE fingerprints ADD COLUMN thumb BLOB NOT NULL DEFAULT x''")
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        db = sqlite3.connect(self.home / "vault.db", timeout=30)
+        db.row_factory = sqlite3.Row
+        try:
+            with db:  # commit or roll back
+                yield db
+        finally:
+            db.close()
+
+    # --- evidence -------------------------------------------------------
+    def intake(self, source: Path, name: str) -> tuple[str, Evidence]:
+        """Copy a file in under its hash. The original is never touched."""
+        kind, fmt = identify(source)
+        sha256, md5 = hash_file(source)
+        stored = self.evidence_dir / f"{sha256}.{fmt}"
+        if not stored.exists():
+            partial = stored.with_suffix(f".{uuid.uuid4().hex}.part")
+            shutil.copyfile(source, partial)
+            try:
+                # Not replace(): on Windows, overwriting breaks another upload that is reading the file.
+                partial.rename(stored)
+            except FileExistsError:  # the same file arrived twice at once; the first copy is kept
+                partial.unlink()
+        if hash_file(stored)[0] != sha256:
+            raise MediaTraceError("The stored copy does not match its hash. Check the disk, then run: python -m mediatrace verify")
+        media_id = uuid.uuid4().hex
+        out_dir = self.artifact_dir / media_id
+        out_dir.mkdir()
+        evidence = Evidence(stored, clean(Path(name.replace("\\", "/")).name, 200) or "unnamed", kind, fmt,
+                            stored.stat().st_size, sha256, md5, out_dir)
+        self.log("intake", {"media": media_id, "sha256": sha256, "name": evidence.name})
+        return media_id, evidence
+
+    def save(self, media_id: str, case_name: str, evidence: Evidence, claim: Claim,
+             results: list[Result], prints: list[Fingerprint], vectors: dict[str, np.ndarray]) -> None:
+        row = (media_id, case_name, evidence.name, evidence.kind, evidence.fmt, evidence.size, evidence.sha256,
+               evidence.md5, now_iso(), json.dumps(claim.to_dict()), json.dumps([result.to_dict() for result in results]))
+        artifacts = {name: hash_file(evidence.out_dir / name)[0] for result in results for name in result.artifacts}
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")  # record and log entry appear together or not at all
+            db.execute("INSERT INTO media VALUES (?,?,?,?,?,?,?,?,?,?,?)", row)
+            db.executemany("INSERT INTO fingerprints (media_id, phash, mirror, points, descriptors, thumb) VALUES (?,?,?,?,?,?)",
+                           [(media_id, f"{p.phash:016x}", f"{p.mirror:016x}", p.points, p.descriptors, p.thumb) for p in prints])
+            _insert_embeddings(db, media_id, vectors)
+            _append_log(db, "analysis", {"media": media_id, "record_sha256": record_hash(row), "artifacts": artifacts})
+
+    def get(self, media_id: str) -> Record | None:
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM media WHERE id = ?", (media_id,)).fetchone()
+        return _record(row) if row else None
+
+    def recent(self, limit: int = 200) -> list[Record]:
+        with self._connect() as db:
+            rows = db.execute("SELECT * FROM media ORDER BY added_at DESC, rowid DESC LIMIT ?", (limit,)).fetchall()
+        return [_record(row) for row in rows]
+
+
+    # --- audit log ------------------------------------------------------
+    def log(self, action: str, detail: dict[str, Any]) -> str:
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")  # one writer at a time keeps the chain linear
+            return _append_log(db, action, detail)
+
+    def audit(self, media_id: str | None = None) -> list[dict[str, Any]]:
+        with self._connect() as db:
+            rows = [dict(row) for row in db.execute("SELECT * FROM audit ORDER BY seq")]
+        return [row for row in rows if media_id is None or json.loads(row["detail"]).get("media") == media_id]
+
+
+def _insert_embeddings(db: sqlite3.Connection, media_id: str, vectors: dict[str, np.ndarray]) -> None:
+    db.executemany("INSERT OR REPLACE INTO embeddings VALUES (?,?,?)",
+                   [(media_id, name, value.astype(np.float16).tobytes()) for name, value in vectors.items()])
+
+
+def _append_log(db: sqlite3.Connection, action: str, detail: dict[str, Any]) -> str:
+    text = json.dumps(detail, sort_keys=True)
+    last = db.execute("SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
+    seq, previous = (last["seq"] + 1, last["hash"]) if last else (1, GENESIS)
+    at = now_iso()
+    digest = entry_hash(seq, at, action, text, previous)
+    db.execute("INSERT INTO audit VALUES (?,?,?,?,?,?)", (seq, at, action, text, previous, digest))
+    return digest
+
+
+def _record(row: sqlite3.Row) -> Record:
+    return Record(**{**dict(row), "claim": json.loads(row["claim"]), "results": json.loads(row["results"])})
