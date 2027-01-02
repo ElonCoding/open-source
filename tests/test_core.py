@@ -1,0 +1,140 @@
+"""Behaviour tests on synthetic media with known ground truth."""
+
+import io
+import json
+import sqlite3
+import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+
+import cv2
+import numpy as np
+import pytest
+from PIL import Image
+
+from mediatrace import cli, demo, fingerprint, forensics, intake, provenance, sun
+from mediatrace.contradictions import Sighting, check_place, check_sightings, check_sun, check_time
+from mediatrace.models import Claim, MediaTraceError
+from mediatrace.pipeline import bottom_line, run
+from mediatrace.report import build, is_logged
+from mediatrace.vault import Vault
+
+
+@pytest.fixture
+def vault(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEDIATRACE_HOME", str(tmp_path / "vault"))
+    return Vault()
+
+
+@pytest.fixture(scope="session")
+def samples(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("demo")
+    demo.create(folder)
+    return {path.name[0]: path for path in folder.iterdir()}
+
+
+def titles(record, level=None):
+    return [f["title"] for f in record.findings if level in (None, f["level"])]
+
+
+def check(vault, path, **claim):
+    record = run(vault, path, path.name, intake.parse_claim(**claim))
+    assert all(r["status"] != "error" for r in record.results), record.results
+    return record
+
+
+# --- claim check -----------------------------------------------------------
+def test_old_photo_with_new_claim_is_contradicted(vault, samples):
+    record = check(vault, samples["1"], date="2026-12-30", lat="19.07", lon="72.87")
+    assert set(titles(record, "contradiction")) == {"Camera time is older than the claim", "GPS is far from the claimed place"}
+    assert bottom_line(record)[0] == "contradiction"
+
+
+def test_true_claim_is_not_contradicted(vault, samples):
+    record = check(vault, samples["1"], date="2019-08-14", time="15:20", utc_offset="5.5", lat="28.61", lon="77.21", light="day")
+    assert titles(record, "contradiction") == titles(record, "warning") == []
+    assert "does not prove" in bottom_line(record)[1]
+
+
+def test_repost_with_new_story_is_linked_to_first_sighting(vault, samples):
+    check(vault, samples["1"], date="2019-08-14")
+    record = check(vault, samples["2"], date="2026-12-30")
+    assert "Same media already filed with a different story" in titles(record, "contradiction")
+
+
+def test_unzoned_camera_time_gets_timezone_slack():
+    claim = Claim(datetime(2024, 5, 2, 3, tzinfo=timezone(timedelta(hours=5.5))), has_time=True)
+    assert check_time(claim, {"taken_time": "2024-05-01T20:00:00"})[0].level == "info"
+    assert check_time(claim, {"taken_time": "2024-05-01T12:00:00+00:00"})[0].level == "contradiction"
+
+
+def test_media_filed_before_claimed_event_is_a_conflict():
+    seen = Sighting("a", "x.jpg", "identical", "identical file", "2024-01-01T00:00:00+00:00")
+    claim = Claim(datetime(2024, 6, 1, tzinfo=timezone.utc))
+    assert check_sightings(claim, [seen])[0].level == "contradiction"
+
+
+@pytest.mark.parametrize(("light", "time", "level"), [("day", "00:30", "contradiction"), ("night", "12:30", "contradiction"),
+                                                      ("day", "12:30", "info"), ("night", "00:30", "info")])
+def test_light_against_sun(vault, samples, light, time, level):
+    record = check(vault, samples["3"], date="2024-06-21", time=time, utc_offset="5.5", lat="28.61", lon="77.21", light=light)
+    assert record.results[0]["findings"][0]["level"] == level
+
+
+def test_repost_inherits_camera_time_of_first_copy(vault, samples):
+    """Both posts make the SAME false claim; only the first still has metadata."""
+    check(vault, samples["1"], date="2026-12-30")
+    record = check(vault, samples["2"], date="2026-12-30")
+    conflict = next(f for f in record.findings if f["level"] == "contradiction")
+    assert "camera time of 2019-08-14" in conflict["detail"]
+
+
+def test_blank_utc_offset_never_creates_a_conflict():
+    claim = intake.parse_claim(date="2024-05-01", time="23:00", lat="28.6", lon="77.2")
+    assert check_time(claim, {"gps_time": "2024-05-01T17:30:00+00:00"})[0].level == "info"
+    tokyo = intake.parse_claim(date="2024-05-01", time="12:00", lat="35.7", lon="139.7", light="day")
+    assert check_sun(tokyo)[0].level == "info"
+
+
+@pytest.mark.parametrize(("date", "light", "level"), [("2024-06-21", "night", "contradiction"), ("2024-12-21", "day", "contradiction"),
+                                                       ("2024-06-21", "day", "info"), ("2024-12-21", "night", "info")])
+def test_polar_day_and_night_without_time(date, light, level):
+    assert check_sun(intake.parse_claim(date=date, lat="80", lon="20", light=light))[0].level == level
+
+
+@pytest.mark.parametrize(("lon", "level"), [("77.21", "info"), ("77.45", "notice"), ("80", "contradiction")])
+def test_place_levels(lon, level):
+    assert check_place(intake.parse_claim(lat="28.61", lon=lon), {"gps": [28.61, 77.21]})[0].level == level
+
+
+# --- forensics -------------------------------------------------------------
+def test_splice_is_located(vault, samples):
+    record = check(vault, samples["3"])
+    assert "One area has a different save history" in titles(record, "warning")
+    facts = next(r["facts"] for r in record.results if r["analyzer"] == "forensics")
+    x, y, w, h = facts["ghost"]["box"]
+    assert abs(x - 480) <= 48 and abs(y - 240) <= 48 and abs(w - 400) <= 96 and abs(h - 320) <= 96
+
+
+def test_copy_move_is_found(vault, samples):
+    assert "Same detail appears twice" in titles(check(vault, samples["4"]), "warning")
+
+
+@pytest.mark.parametrize("seed", range(10, 18))
+@pytest.mark.parametrize("quality", [75, 92])
+def test_untouched_pictures_raise_no_pixel_alarm(seed, quality):
+    rgb = np.asarray(Image.open(io.BytesIO(demo.jpeg_bytes(demo.scene(seed), quality))))
+    assert forensics.ghost_scan(rgb, quality) is None
+    assert forensics.find_clones(rgb) is None
+
+
+def test_repeating_pattern_is_not_called_a_clone():
+    tile = demo.scene(5, (100, 100))
+    assert forensics.find_clones(np.tile(tile, (7, 10, 1))) is None
+
+
+@pytest.mark.parametrize("quality", [55, 75, 90])
+def test_jpeg_quality_estimate(quality):
+    image = Image.open(io.BytesIO(demo.jpeg_bytes(demo.scene(1), quality)))
+    assert forensics.standard_quality(image.quantization[0]) == (quality, True)
