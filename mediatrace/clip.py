@@ -128,3 +128,79 @@ def embed(rgb: np.ndarray, home: Path, count: int = IMAGE_VIEWS) -> np.ndarray:
 
 def similarity(a: np.ndarray, b: np.ndarray) -> float:
     return float((a @ b.T).max())
+
+
+@dataclass(frozen=True)
+class Features:
+    grey: np.ndarray
+    places: np.ndarray
+    descriptors: np.ndarray | None
+
+
+def features(rgb: np.ndarray) -> Features:
+    grey = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    scale = CONFIRM_SIDE / max(grey.shape)
+    if scale < 1:
+        grey = cv2.resize(grey, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    points, descriptors = cv2.SIFT_create(nfeatures=1500).detectAndCompute(grey, None)
+    return Features(grey, np.float32([p.pt for p in points]).reshape(-1, 2), descriptors)
+
+
+def shared_points(a: np.ndarray, b: np.ndarray) -> int:
+    """Points that agree on ONE shift, turn and zoom, in either mirror state. 0 = not confirmed."""
+    target = features(b)
+    return agreeing(features(a), target) or agreeing(features(a[:, ::-1].copy()), target)
+
+
+def agreeing(a: Features, b: Features) -> int:
+    points, agreement = layout(a, b)
+    return points if agreement >= CONFIRM_AGREEMENT else 0
+
+
+def _agreement(a: np.ndarray, b: np.ndarray, matrix: np.ndarray, zoom: float) -> float:
+    """Lay picture a over b and return the share of overlapping tiles that look the same.
+
+    Points alone are not enough: different clips under one news banner line up perfectly,
+    but only in the banner.
+    """
+    size = (b.shape[1], b.shape[0])
+    blur = max(1.5, 1.5 * zoom)
+    inside = cv2.warpAffine(np.ones_like(a), matrix, size, flags=cv2.INTER_NEAREST).astype(bool)
+    over = cv2.warpAffine(cv2.GaussianBlur(a, (0, 0), 1.5 * max(1, 1 / zoom)), matrix, size).astype(np.float32)
+    under = cv2.GaussianBlur(b, (0, 0), blur).astype(np.float32)
+    step = CELL if inside.sum() > 40 * CELL * CELL else CELL // 2
+    judged = agreed = 0
+    for y in range(0, size[1] - step + 1, step):
+        for x in range(0, size[0] - step + 1, step):
+            tile = (slice(y, y + step), slice(x, x + step))
+            if not inside[tile].all():
+                continue
+            one, two = over[tile] - over[tile].mean(), under[tile] - under[tile].mean()
+            spread = float(one.std()), float(two.std())
+            if max(spread) < CELL_DETAIL or min(spread) < CELL_FLAT:
+                continue
+            judged += 1
+            agreed += float((one * two).mean()) >= CELL_MATCH * max(spread[0] * spread[1], 1e-6)
+    return agreed / judged if judged >= MIN_CELLS else 0.0
+
+
+def layout(a: Features, b: Features) -> tuple[int, float]:
+    """Return (agreeing points, share of the overlap that looks the same)."""
+    first, second = a.descriptors, b.descriptors
+    if first is None or second is None or min(len(first), len(second)) < CONFIRM_POINTS:
+        return 0, 0.0
+    good = [pair[0] for pair in cv2.BFMatcher(cv2.NORM_L2).knnMatch(first, second, k=2)
+            if len(pair) == 2 and pair[0].distance < POINT_RATIO * pair[1].distance]
+    if len(good) < CONFIRM_POINTS:
+        return 0, 0.0
+    source, target = a.places[[m.queryIdx for m in good]], b.places[[m.trainIdx for m in good]]
+    matrix, mask = cv2.estimateAffinePartial2D(source, target, method=cv2.RANSAC, ransacReprojThreshold=4)
+    zoom = 0.0 if matrix is None else float(np.hypot(matrix[0, 0], matrix[1, 0]))
+    if not ZOOM[0] < zoom < ZOOM[1]:
+        return 0, 0.0
+    keep = mask.ravel().astype(bool)
+    # Texture can pile many points onto one spot, which fits any layout. Count distinct places only.
+    distinct = min(len(np.unique(np.round(side[keep] / 4), axis=0)) for side in (source, target))
+    if distinct < CONFIRM_POINTS or keep.mean() < CONFIRM_SHARE:
+        return 0, 0.0
+    return distinct, _agreement(a.grey, b.grey, matrix, zoom)
